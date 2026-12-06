@@ -192,11 +192,12 @@
       + '<h4 style="margin:0 0 6px">New joiner tier picker (Season 5)</h4>'
       + '<div class="field-hint" style="margin-bottom:10px">When this is on, a brand new joiner is asked to pick Beginner, Amateur or Pro in the Licence Centre instead of doing 15 qualifying laps, and the 15-lap box and the old checklist pop-up are hidden. Drivers who already hold a tier are never shown it and are never moved. Leave it off until you are ready to open Season 5 sign-ups.</div>'
       + '<div class="field-group"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="jpEnabled" style="width:auto"> Tier picker is open for new joiners</label></div>'
+      + '<div class="field-group" style="margin-top:12px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="jpAuto" style="width:auto"> Place joiners automatically (checked every hour)</label><div class="field-hint">Runs inside the hourly licence check. When a joiner has raced it locks their pick and places them, using the rules below. Anyone it cannot place, or who is two tiers from their pick, is left for you and shows in the lists here. Off = only when you press the button.</div></div>'
       + '<div class="jp-row"><div><label>Laps needed in the race</label><br><input type="number" id="jpMinLaps" min="1" max="50" style="max-width:110px"></div><div><label>Placed drivers needed per tier</label><br><input type="number" id="jpMinSample" min="1" max="20" style="max-width:110px"></div></div>'
       + '<div class="field-hint" style="margin-top:6px">A joiner is only placed from a race where they drove at least this many laps and at least two tiers have this many already-placed drivers in the same class to compare with. Defaults 5 and 3.</div>'
       + '<div style="margin-top:10px"><button class="btn teal" id="jpSaveCfg" type="button">Save picker settings</button> <span class="save-status" id="jpCfgStatus"></span></div>'
       + '<h4 style="margin:18px 0 6px">Place joiners after their first race</h4>'
-      + '<div class="field-hint" style="margin-bottom:10px">For every joiner who has raced since picking, their best lap is compared with the placed drivers in the same race and they go to the tier whose typical pace is nearest. A move of more than one tier from their pick is listed for you to set by hand, never applied automatically. Run the preview first. Nothing runs by itself.</div>'
+      + '<div class="field-hint" style="margin-bottom:10px">For every joiner who has raced since picking, their best lap is compared with the placed drivers in the same race and they go to the tier whose typical pace is nearest. A move of more than one tier from their pick is listed for you to set by hand, never applied automatically. Run the preview first. Nothing runs by itself unless you tick the automatic option above.</div>'
       + '<button class="btn ghost" id="jpPreview" type="button">Preview placement</button> <button class="btn teal" id="jpApply" type="button">Place joiners now</button> <span class="save-status" id="jpRunStatus"></span>'
       + '<div id="jpOut"></div>';
     anchor.parentNode.appendChild(box);
@@ -218,13 +219,13 @@
     async function load() {
       try {
         const d = await api('joinerPlacementGet');
-        $('jpEnabled').checked = !!d.settings.pickerEnabled; $('jpMinLaps').value = d.settings.minLaps; $('jpMinSample').value = d.settings.minSample;
+        $('jpEnabled').checked = !!d.settings.pickerEnabled; $('jpAuto').checked = !!d.settings.autoPlace; $('jpMinLaps').value = d.settings.minLaps; $('jpMinSample').value = d.settings.minSample;
         if (d.lastRun) show(d.lastRun);
       } catch (e) { if (e.status === 403 || e.status === 401) box.remove(); else $('jpCfgStatus').textContent = e.message; }
     }
     $('jpSaveCfg').addEventListener('click', async () => {
       $('jpCfgStatus').textContent = 'Saving...';
-      try { await api('joinerPlacementSave', { body: { pickerEnabled: $('jpEnabled').checked, minLaps: Number($('jpMinLaps').value), minSample: Number($('jpMinSample').value) } }); $('jpCfgStatus').textContent = 'Saved.'; }
+      try { await api('joinerPlacementSave', { body: { pickerEnabled: $('jpEnabled').checked, autoPlace: $('jpAuto').checked, minLaps: Number($('jpMinLaps').value), minSample: Number($('jpMinSample').value) } }); $('jpCfgStatus').textContent = 'Saved.'; }
       catch (e) { $('jpCfgStatus').textContent = e.message; }
     });
     async function run(apply) {
