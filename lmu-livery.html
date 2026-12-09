@@ -97,12 +97,12 @@ button,input,select{font:inherit;color:inherit}
       <input type="file" id="fileTpl" accept=".psd,.png,.jpg,.jpeg,.tga,.webp" hidden>
       <div class="status" id="tplStatus">No template loaded. The editor is a blank 4096 x 4096 sheet.</div>
       <div class="hint">Find the templates in Steam: right-click Le Mans Ultimate, Manage, Browse local files, then <b>Support\LiveryTemplates</b>. Pick the file for your car. PSD, PNG, JPG and TGA are accepted. The file never leaves your PC.</div>
-      <div id="psdBox" style="display:none">
-        <div class="hint"><b>Template layers</b> (tick what to show). Leave Mask off.</div>
+      <details id="psdBox" style="display:none">
+        <summary class="hint" style="cursor:pointer"><b id="psdCount">Template layers</b> - only open this if the guide looks wrong</summary>
         <div id="psdLayers"></div>
-      </div>
-      <div class="row"><label style="min-width:auto"><input type="checkbox" id="chGuide" checked> Show template over my design</label></div>
-      <div class="row"><label>Guide opacity</label><input type="range" id="rgGuide" min="0" max="100" value="45"></div>
+      </details>
+      <div class="row"><label style="min-width:auto"><input type="checkbox" id="chGuide" checked> Show template lines over my design</label></div>
+      <div class="row"><label>Guide opacity</label><input type="range" id="rgGuide" min="0" max="100" value="60"></div>
       <div class="row"><label style="min-width:auto"><input type="checkbox" id="chBase"> Start from the template pixels (keep its carbon and detail)</label></div>
       <div class="row"><button class="btn sm" id="btnRegionBase" type="button">Load region template (optional)</button><span class="status" id="regStatus"></span></div>
       <input type="file" id="fileRegion" accept=".psd,.png,.jpg,.jpeg,.tga" hidden>
@@ -204,7 +204,7 @@ const S = {
   regionBase: null,     // canvas
   layers: [], sel: null, nextId: 1,
   imgs: {},             // id -> {el, src}
-  guideOn: true, guideOp: .45, useBase: false,
+  guideOn: true, guideOp: .6, guideMode: 'multiply', useBase: false,
   dir: null
 };
 const V = { x: 0, y: 0, k: 1 };           // view: art coords -> screen
@@ -313,7 +313,12 @@ async function readAnyFile(file){
 function composePsd(){
   const c = document.createElement('canvas'); c.width = S.W; c.height = S.H; const x = c.getContext('2d');
   for(let i = 0; i < S.psd.length; i++){ const l = S.psd[i]; if(!l.on) continue; x.globalAlpha = l.op; x.drawImage(l.canvas, l.left, l.top); }
-  S.tpl = c; redraw();
+  S.tpl = c; S.guideMode = guideModeFor(c); redraw();
+}
+function guideModeFor(c){
+  try{ const t = document.createElement('canvas'); t.width = t.height = 48; const x = t.getContext('2d'); x.drawImage(c, 0, 0, 48, 48);
+    const d = x.getImageData(0, 0, 48, 48).data; let sum = 0; for(let i = 0; i < d.length; i += 4) sum += (d[i] * .3 + d[i+1] * .59 + d[i+2] * .11) * (d[i+3] / 255) + 255 * (1 - d[i+3] / 255);
+    return sum / (d.length / 4) / 255 < .5 ? 'screen' : 'multiply'; }catch(e){ return 'multiply'; }
 }
 function setTemplate(r, name){
   const cw = r.w || (r.canvas && r.canvas.width), ch = r.h || (r.canvas && r.canvas.height);
@@ -322,6 +327,7 @@ function setTemplate(r, name){
   S.W = cw; S.H = ch; S.tplName = name; S.psd = null;
   if(r.psd && r.psd.length){ S.psd = r.psd; composePsd(); }
   else if(r.canvas){ S.tpl = r.canvas; }
+  S.guideMode = S.tpl ? guideModeFor(S.tpl) : 'multiply';
   buildPsdList();
   $('tplStatus').innerHTML = '<span class="ok">Loaded:</span> ' + esc(name) + ' (' + S.W + ' x ' + S.H + ')' + (S.psd ? ', ' + S.psd.length + ' layers' : '');
   fitView(); redraw();
@@ -329,7 +335,7 @@ function setTemplate(r, name){
 function buildPsdList(){
   const box = $('psdBox'), list = $('psdLayers');
   if(!S.psd){ box.style.display = 'none'; list.innerHTML = ''; return; }
-  box.style.display = '';
+  box.style.display = ''; $('psdCount').textContent = 'Template layers (' + S.psd.length + ')';
   list.innerHTML = '';
   S.psd.slice().reverse().forEach((l) => {
     const lb = document.createElement('label');
@@ -469,7 +475,7 @@ function paint(){
   x.fillStyle = '#000'; x.globalAlpha = .4; x.fillRect(8 / V.k, 8 / V.k, S.W, S.H); x.globalAlpha = 1;
   x.beginPath(); x.rect(0, 0, S.W, S.H); x.clip();
   render(x, 1, S.useBase);
-  if(S.guideOn && S.tpl){ x.globalAlpha = S.guideOp; x.drawImage(S.tpl, 0, 0, S.W, S.H); x.globalAlpha = 1; }
+  if(S.guideOn && S.tpl){ x.globalAlpha = S.guideOp; x.globalCompositeOperation = S.guideMode; x.drawImage(S.tpl, 0, 0, S.W, S.H); x.globalCompositeOperation = 'source-over'; x.globalAlpha = 1; }
   x.restore();
   const l = selected();
   if(l && !l.hidden){
