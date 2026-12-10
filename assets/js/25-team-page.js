@@ -239,44 +239,23 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
   // with local getters (matching how eventTitleLine already displays that
   // same date to this viewer) and combine with the stint's UTC time-of-day
   // to get the real UTC instant for that stint.
-  // Stints are numbered in time order and times are stored as a UTC time of day
-  // only. A time earlier than the one before it is on the NEXT day (a 24 hour
-  // race crosses midnight), so each stint gets a day offset from the event day.
-  // Same rule as the server (rtStintDayOffsets).
-  function stintDayOffsets(times){
-    const out = [];
-    let day = 0, prev = null;
-    (Array.isArray(times) ? times : []).forEach((t, i) => {
-      const p = parseStintTimeParts(t);
-      if(!p){ out[i] = day; return; }
-      const m = p.hh * 60 + p.mm;
-      if(prev !== null && m < prev) day += 1;
-      prev = m; out[i] = day;
-    });
-    return out;
-  }
-  function stintTimeToUtcDate(event, timeStr, idx){
+  function stintTimeToUtcDate(event, timeStr){
     const parts = parseStintTimeParts(timeStr);
     if(!parts || !event || !event.eventDateMs) return null;
-    const off = (idx != null && idx >= 0) ? (stintDayOffsets(event.stintTimes)[idx] || 0) : 0;
     // +12h then read the UTC date: gives the intended calendar day whatever timezone the event was created in
     const base = new Date(event.eventDateMs + 12 * 3600 * 1000);
-    return new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate() + off, parts.hh, parts.mm, 0));
+    return new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), parts.hh, parts.mm, 0));
   }
-  function formatStintTimeLocal(event, timeStr, idx){
+  function formatStintTimeLocal(event, timeStr){
     const raw = String(timeStr || '').trim();
     if(!raw) return '';
-    const utcDate = stintTimeToUtcDate(event, raw, idx);
+    const utcDate = stintTimeToUtcDate(event, raw);
     if(!utcDate) return raw;
     const tz = getMyTimezone();
-    // On a race that runs past midnight, say which day each stint is on.
-    const spans = stintDayOffsets(event.stintTimes).some(o => o > 0);
-    let wk = '';
-    if(spans){ try{ wk = utcDate.toLocaleDateString('en-GB', { weekday: 'short', timeZone: tz }) + ' '; }catch(_){ wk = ''; } }
-    if(tz === 'UTC') return wk + raw;
+    if(tz === 'UTC') return raw;
     try{
       const localPart = utcDate.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', timeZone: tz });
-      return `${wk}${localPart} (${raw})`;
+      return `${localPart} (${raw})`;
     }catch(_){ return raw; }
   }
   function rtTimezoneBarHtml(){
@@ -298,54 +277,21 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
   // free-typing so times parse reliably (needed for the local-timezone
   // conversion above) and captains no longer have to remember the
   // "20:00 UTC" format by hand.
-  // Time-slot size for the stint time dropdowns. The captain picks it when the
-  // event is created (and can change it later); it is stored on the event as
-  // stintSlotMin. Anything already saved that is not on the chosen grid (for
-  // example a 14:55 from the auto-fill) is kept and shown as it is.
-  const SLOT_CHOICES = [[60, 'Hourly'], [30, 'Every 30 minutes'], [10, 'Every 10 minutes'], [5, 'Every 5 minutes']];
-  const SLOT_CACHE = {};
-  function slotOptions(step){
-    step = Number(step) || 30;
-    if(!SLOT_CACHE[step]){
-      const list = [];
-      for(let h = 0; h < 24; h++) for(let m = 0; m < 60; m += step) list.push(`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')} UTC`);
-      SLOT_CACHE[step] = list;
+  const STINT_TIME_OPTIONS = (() => {
+    const list = [];
+    for(let h = 0; h < 24; h++){
+      for(let m = 0; m < 60; m += 30){
+        list.push(`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')} UTC`);
+      }
     }
-    return SLOT_CACHE[step];
-  }
-  function eventSlot(event){ const n = Number(event && event.stintSlotMin); return [60, 30, 10, 5].includes(n) ? n : 30; }
-  function slotSelectOptionsHtml(selected, withBlank){
-    return (withBlank ? '<option value="">Choose...</option>' : '') + SLOT_CHOICES.map(c => `<option value="${c[0]}" ${Number(selected) === c[0] ? 'selected' : ''}>${c[1]}</option>`).join('');
-  }
-  function timeSelectOptionsHtml(step, currentValue, blankLabel){
+    return list;
+  })();
+  function stintTimeSelectHtml(i, currentValue){
     const cur = String(currentValue || '').trim();
-    const list = slotOptions(step);
-    const extra = cur && !list.includes(cur) ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : '';
-    const opts = list.map(t => `<option value="${esc(t)}" ${t === cur ? 'selected' : ''}>${esc(t)}</option>`).join('');
-    return `<option value="">${blankLabel || '— Not set —'}</option>${extra}${opts}`;
-  }
-  function stintTimeSelectHtml(i, currentValue, step){
-    return `<select data-rt-stint-time="${i}" style="margin-top:4px">${timeSelectOptionsHtml(step, currentValue)}</select><span data-rt-day-tag="${i}" class="field-hint" style="margin-left:8px;font-weight:700"></span>`;
-  }
-  function setSelectValue(sel, value){
-    if(!sel) return;
-    if(![...sel.options].some(o => o.value === value)){
-      const o = document.createElement('option'); o.value = value; o.textContent = value; sel.appendChild(o);
-    }
-    sel.value = value;
-  }
-  // Marks stints that fall on a later day ("+1 day") as the captain sets the times.
-  function refreshDayTags(card){
-    const sels = [...card.querySelectorAll('[data-rt-stint-time]')].sort((a,b) => Number(a.dataset.rtStintTime) - Number(b.dataset.rtStintTime));
-    const offs = stintDayOffsets(sels.map(x => x.value));
-    sels.forEach((sel, i) => {
-      const tag = card.querySelector(`[data-rt-day-tag="${sel.dataset.rtStintTime}"]`);
-      if(tag) tag.textContent = sel.value && offs[i] > 0 ? `+${offs[i]} day${offs[i] > 1 ? 's' : ''}` : '';
-    });
-  }
-  function fmtUtcTime(totalMin){
-    const m = ((totalMin % 1440) + 1440) % 1440;
-    return `${String(Math.floor(m / 60)).padStart(2,'0')}:${String(m % 60).padStart(2,'0')} UTC`;
+    const known = STINT_TIME_OPTIONS.includes(cur);
+    const extra = cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)} (existing)</option>` : '';
+    const opts = STINT_TIME_OPTIONS.map(t => `<option value="${esc(t)}" ${t === cur ? 'selected' : ''}>${esc(t)}</option>`).join('');
+    return `<select data-rt-stint-time="${i}" style="margin-top:4px"><option value="">— Not set —</option>${extra}${opts}</select>`;
   }
 
   // ============================================================
@@ -359,8 +305,8 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
   let myDriverName = '';
 
   function eventsCardsHtml(){
-    if(!currentEvents.length) return `<div class="empty">No events yet${currentIsOwner ? ' — create one below.' : ' for this team.'}</div>`;
-    return currentEvents.map(ev => currentIsOwner ? ownerEventCardHtml(ev) : memberEventCardHtml(ev)).join('');
+    if(!currentEvents.length) return `<div class="empty">No events yet${currentIsOwner ? ' — create one above.' : ' for this team.'}</div>`;
+    return eventListHtml(ev => currentIsOwner ? ownerEventCardHtml(ev) : memberEventCardHtml(ev));
   }
 
   // ✅ ADDED: shared title line for event cards, now including round name
@@ -371,17 +317,15 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
     if(event.roundName) bits.push(esc(event.roundName));
     if(event.eventDateMs) bits.push(new Date(event.eventDateMs).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }));
     bits.push(`Car #${esc(event.raceNumber||'-')} — ${esc(event.car||'Car TBC')}`);
-    if(Number(event.stintLenMin) > 0) bits.push(`${Number(event.stintLenMin)} min stints`);
     return bits.join(' &middot; ');
   }
 
   function ownerEventCardHtml(event){
     const drivers = currentRosterNames;
-    const slotStep = eventSlot(event);
     const stintCount = Number(event.stintCount || 0);
     const availability = event.availability || {};
     const stintTimes = Array.isArray(event.stintTimes) ? event.stintTimes : [];
-    const availHeader = Array.from({length: stintCount}, (_,i) => `<th>Stint ${i+1}${stintTimes[i] ? `<br><span style="font-weight:600;text-transform:none">${esc(formatStintTimeLocal(event, stintTimes[i], i))}</span>` : ''}</th>`).join('');
+    const availHeader = Array.from({length: stintCount}, (_,i) => `<th>Stint ${i+1}${stintTimes[i] ? `<br><span style="font-weight:600;text-transform:none">${esc(formatStintTimeLocal(event, stintTimes[i]))}</span>` : ''}</th>`).join('');
     // ✅ ADDED: response-progress hint - "X of Y responded" - so a captain
     // can see at a glance whether it's worth chasing anyone before
     // allocating stints, without having to eyeball the whole table.
@@ -415,7 +359,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
       }).join('');
       return `<div class="rt-alloc-row"><span class="rt-alloc-label">Stint ${i+1}</span>
         <select data-rt-alloc-stint="${i}"><option value="">— Unassigned —</option>${options}</select>
-        ${stintTimeSelectHtml(i, stintTimes[i], slotStep)}</div>`;
+        ${stintTimeSelectHtml(i, stintTimes[i])}</div>`;
     }).join('');
     const dmRows = Array.isArray(event.dmLog) ? event.dmLog : [];
     const ackRows = Object.values(event.acknowledgements||{}).map(a => {
@@ -435,28 +379,18 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
         <span class="badge ${event.finalized?'purple':''}">${event.finalized?'Finalised':'Planning'}</span>
         <button type="button" data-rt-event-delete="1">Delete event</button>
       </div>
-      <div class="rt-event-section"><h5>Driver availability (${stintCount} stints) <span class="field-hint" style="text-transform:none;font-weight:600;margin-left:6px;">— ${respondedCount} of ${drivers.length} responded</span></h5>
+      <div class="rt-event-section"><h5>1. Who is free (${stintCount} stints) <span class="field-hint" style="text-transform:none;font-weight:600;margin-left:6px;">— ${respondedCount} of ${drivers.length} responded</span></h5>
         <div class="table-wrap"><table class="results-table rt-avail-table"><thead><tr><th>Driver</th>${availHeader}</tr></thead>
         <tbody>${availRows || `<tr><td colspan="${stintCount+1}" class="empty">No drivers on this roster yet.</td></tr>`}</tbody></table></div>
       </div>
-      <div class="rt-event-section"><h5>Stint allocation &amp; times</h5>
-        <div class="rt-slot-bar" style="display:flex;flex-wrap:wrap;gap:10px 18px;align-items:flex-end;margin:6px 0 10px">
-          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:700">Time slots
-            <select data-rt-slot="1">${slotSelectOptionsHtml(slotStep, false)}</select></label>
-          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:700">First stint starts (UTC)
-            <select data-rt-af-start="1">${timeSelectOptionsHtml(slotStep, stintTimes[0], 'Choose...')}</select></label>
-          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:700">Stint length (min)
-            <input type="number" min="5" max="600" step="1" data-rt-af-len="1" value="${Number(event.stintLenMin) > 0 ? Number(event.stintLenMin) : ''}" placeholder="e.g. 55" style="width:110px"></label>
-          <button type="button" class="btn ghost" data-rt-af-go="1">Auto-fill times</button>
-        </div>
-        <div class="field-hint" style="margin-bottom:8px">Times are UTC and run in order from stint 1. A time earlier than the one before it counts as the next day, so a race that crosses midnight works. Auto-fill sets every stint start from the first start and the stint length; you can still change any single time afterwards.</div>
+      <div class="rt-event-section"><h5>2. Allocate stints &amp; set times</h5>
         <div class="rt-alloc-grid">${allocationRows}</div>
         <label class="rt-dm-switch"><input type="checkbox" data-rt-notify-dm="1" ${rtDmPref() ? 'checked' : ''}> Also send changed drivers a Discord DM <span class="field-hint">(they always get a pop-up on the site; only drivers whose own stints or times changed are told, everyone else keeps their confirmation)</span></label>
         <button type="button" class="btn ghost" data-rt-save-times="1">Save stint times</button>
         <button type="button" class="btn purple" data-rt-populate="1">${event.finalized ? 'Update stints' : 'Populate stints'}</button>
         ${event.finalized ? '<button type="button" class="btn teal" data-rt-draft="1">Make draft image</button>' : ''}
       </div>
-      <div class="rt-event-section"><h5>Acknowledgements</h5>${rtNotifyReportHtml(rtLastNotify[event.id])}${ackRows}${goneRows}${resendBtn ? `<div style="margin-top:10px">${resendBtn} <span class="save-status" data-rt-resend-status="1"></span></div>` : ''}</div>
+      <div class="rt-event-section"><h5>3. Replies from drivers</h5>${rtNotifyReportHtml(rtLastNotify[event.id])}${ackRows}${goneRows}${resendBtn ? `<div style="margin-top:10px">${resendBtn} <span class="save-status" data-rt-resend-status="1"></span></div>` : ''}</div>
     </div>`;
   }
 
@@ -469,7 +403,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
     const myAvailableOnly = Array.isArray(myEntry.availableStints) ? myEntry.availableStints : [];
     const myAck = event.acknowledgements?.[key];
     const myAssignedStints = (event.stints||[]).filter(s => driverNameKey(s.driverName) === key).map(s => Number(s.index)+1);
-    const myAssignedStintsText = myAssignedStints.map(n => stintTimes[n-1] ? `Stint ${n} (${formatStintTimeLocal(event, stintTimes[n-1], n-1)})` : `Stint ${n}`).join(', ');
+    const myAssignedStintsText = myAssignedStints.map(n => stintTimes[n-1] ? `Stint ${n} (${formatStintTimeLocal(event, stintTimes[n-1])})` : `Stint ${n}`).join(', ');
     const header = `<div class="rt-event-head" style="${esc('border-radius:14px 14px 0 0;' + rtEventBannerStyle(event))}">
       <strong>${eventTitleLine(event)}</strong>
       ${event.simgridLink ? `<a href="${esc(event.simgridLink)}" target="_blank" rel="noopener">SimGrid ↗</a>` : ''}
@@ -485,7 +419,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
       // Data model (myScheduled/myAvailableOnly, stints/availableStints)
       // is unchanged - display text only.
       const groups = Array.from({length: stintCount}, (_,i) => {
-        const timeLabel = stintTimes[i] ? `<span>${esc(formatStintTimeLocal(event, stintTimes[i], i))}</span>` : '';
+        const timeLabel = stintTimes[i] ? `<span>${esc(formatStintTimeLocal(event, stintTimes[i]))}</span>` : '';
         return `<div class="rt-mystint-group">
           <div class="rt-mystint-stintlabel">Stint ${i+1}${timeLabel}</div>
           <div class="rt-mystint-pair">
@@ -525,37 +459,15 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
           try{ await rtDeleteEvent(event.id); currentEvents = currentEvents.filter(e => e.id !== event.id); renderEventsBody(); renderClaimBody(); }
           catch(e){ alert('Could not delete event: ' + e.message); }
         });
-        refreshDayTags(card);
-        card.addEventListener('change', (e) => { if(e.target && e.target.matches && e.target.matches('[data-rt-stint-time]')) refreshDayTags(card); });
-        // Change the time-slot size: rebuild every time dropdown on the new grid, keeping what is already set.
-        card.querySelector('[data-rt-slot]')?.addEventListener('change', (e) => {
-          const step = Number(e.target.value) || 30;
-          card.querySelectorAll('[data-rt-stint-time]').forEach(sel => { const v = sel.value; sel.innerHTML = timeSelectOptionsHtml(step, v); });
-          const af = card.querySelector('[data-rt-af-start]'); if(af){ const v = af.value; af.innerHTML = timeSelectOptionsHtml(step, v, 'Choose...'); }
-          refreshDayTags(card);
-        });
-        // Auto-fill: first start + stint length fills every stint start. Past midnight it simply wraps.
-        card.querySelector('[data-rt-af-go]')?.addEventListener('click', () => {
-          const start = parseStintTimeParts(card.querySelector('[data-rt-af-start]')?.value);
-          const len = Math.round(Number(card.querySelector('[data-rt-af-len]')?.value));
-          if(!start){ alert('Choose the time the first stint starts.'); return; }
-          if(!Number.isFinite(len) || len < 5 || len > 600){ alert('Enter the stint length in minutes (5 to 600).'); return; }
-          const first = start.hh * 60 + start.mm;
-          card.querySelectorAll('[data-rt-stint-time]').forEach(sel => setSelectValue(sel, fmtUtcTime(first + Number(sel.dataset.rtStintTime) * len)));
-          refreshDayTags(card);
-        });
         card.querySelector('[data-rt-save-times]')?.addEventListener('click', async () => {
           const timeInputs = [...card.querySelectorAll('[data-rt-stint-time]')].sort((a,b) => Number(a.dataset.rtStintTime) - Number(b.dataset.rtStintTime));
           const stintTimes = timeInputs.map(inp => inp.value.trim());
-          const slotMin = Number(card.querySelector('[data-rt-slot]')?.value) || eventSlot(event);
-          const lenRaw = Math.round(Number(card.querySelector('[data-rt-af-len]')?.value));
-          const lenMin = Number.isFinite(lenRaw) && lenRaw >= 5 && lenRaw <= 600 ? lenRaw : 0;
           try{
             const notifyDm = !!card.querySelector('[data-rt-notify-dm]')?.checked; rtSetDmPref(notifyDm);
-            const result = await rtSaveEvent({ eventId: event.id, teamId: currentTeamId, teamName: currentTeamName, platform: event.platform, simgridLink: event.simgridLink, raceNumber: event.raceNumber, car: event.car, stintCount: event.stintCount, stintTimes, stintSlotMin: slotMin, stintLenMin: lenMin, roundName: event.roundName, eventDateMs: event.eventDateMs, notifyDm });
+            const result = await rtSaveEvent({ eventId: event.id, teamId: currentTeamId, teamName: currentTeamName, platform: event.platform, simgridLink: event.simgridLink, raceNumber: event.raceNumber, car: event.car, stintCount: event.stintCount, stintTimes, roundName: event.roundName, eventDateMs: event.eventDateMs, notifyDm });
             const idx = currentEvents.findIndex(e => e.id === event.id);
             if(idx !== -1){
-              currentEvents[idx].stintTimes = stintTimes; currentEvents[idx].stintSlotMin = slotMin; currentEvents[idx].stintLenMin = lenMin; if(result.simgridImageUrl) currentEvents[idx].simgridImageUrl = result.simgridImageUrl;
+              currentEvents[idx].stintTimes = stintTimes; if(result.simgridImageUrl) currentEvents[idx].simgridImageUrl = result.simgridImageUrl;
               if(result.acknowledgements) currentEvents[idx].acknowledgements = result.acknowledgements;
               if(result.notify){ rtLastNotify[event.id] = result.notify; rtApplyNotifyToEvent(currentEvents[idx], result.notify); }
             }
@@ -629,7 +541,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
             await rtSetAvailability(event.id, myDriverName, stints, availableStints);
             const idx = currentEvents.findIndex(e => e.id === event.id);
             if(idx !== -1){ currentEvents[idx].availability = currentEvents[idx].availability || {}; currentEvents[idx].availability[driverNameKey(myDriverName)] = { driverName: myDriverName, stints, availableStints, updatedAtMs: Date.now() }; }
-            btn.textContent = '✅ Saved!';
+            renderTabs(); btn.textContent = '✅ Saved!';
             btn.style.background = 'var(--ifwl-green)';
             btn.style.color = '#03211c';
             setTimeout(() => { btn.textContent = originalLabel; btn.style.background = ''; btn.style.color = ''; btn.disabled = false; }, 2500);
@@ -655,7 +567,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
       const idx = currentEvents.findIndex(e => e.id === event.id);
       if(idx !== -1){ currentEvents[idx].acknowledgements = currentEvents[idx].acknowledgements || {}; currentEvents[idx].acknowledgements[driverNameKey(myDriverName)] = { driverName: myDriverName, status, reason, respondedAtMs: Date.now() }; }
       renderEventsBody();
-      renderClaimBody();
+      renderClaimBody(); renderTabs();
     }catch(e){ alert('Could not record your response: ' + e.message); }
   }
 
@@ -673,8 +585,8 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
     let newEventForm = '';
     if(currentIsOwner){
       newEventForm = `
-        <div class="rt-events-section">
-          <h4>Create Event</h4>
+        <details class="rt-events-section tp-create" ${currentEvents.length ? '' : 'open'}>
+          <summary>+ Create an event</summary>
           <p class="field-hint" style="margin-bottom:10px; line-height:1.5;">
             Set up an upcoming race for your team. The <b>SimGrid link</b> is required — it pulls the event banner and is what drivers use to register on SimGrid itself. <b>Stints</b> is how many driver changes this race will have (e.g. 5 stints = 4 driver swaps). Once created, your roster can mark which stints they're free for below, then you allocate drivers to each stint and finalise the plan.
           </p>
@@ -705,26 +617,19 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
             </div>
             <div class="rt-field" style="max-width:110px;">
               <label for="newEvStintCount">Stints (driver changes)</label>
-              <input type="number" min="1" max="40" value="5" id="newEvStintCount">
-            </div>
-            <div class="rt-field" style="max-width:190px;">
-              <label for="newEvSlot">Time slots (required)</label>
-              <select id="newEvSlot">${slotSelectOptionsHtml(0, true)}</select>
-            </div>
-            <div class="rt-field" style="max-width:120px;">
-              <label for="newEvStintLen">Stint length (min)</label>
-              <input type="number" min="5" max="600" step="1" id="newEvStintLen" placeholder="optional">
+              <input type="number" min="1" max="24" value="5" id="newEvStintCount">
             </div>
             <div class="rt-field rt-field-createbtn">
               <button type="button" class="btn teal" id="newEvBtn">Create event</button>
             </div>
           </div>
-          ${eventsCardsHtml()}
-        </div>`;
+        </details>
+        ${eventsCardsHtml()}`;
     } else {
       newEventForm = eventsCardsHtml();
     }
-    body.innerHTML = rtTimezoneBarHtml() + newEventForm;
+    body.innerHTML = (currentIsOwner ? stepsStrip('captain') : '') + rtTimezoneBarHtml() + newEventForm;
+    wireStrip(body);
     wireEventCards();
     wireTimezoneBar(() => renderEventsBody());
 
@@ -733,17 +638,13 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
       const car = q('newEvCar').value.trim();
       const simgridLink = q('newEvSimgrid').value.trim();
       const platform = q('newEvPlatform').value;
-      const stintCount = Math.max(1, Math.min(40, Number(q('newEvStintCount').value || 5)));
-      const stintSlotMin = Number(q('newEvSlot').value);
-      const lenRaw = Math.round(Number(q('newEvStintLen').value));
-      const stintLenMin = Number.isFinite(lenRaw) && lenRaw >= 5 && lenRaw <= 600 ? lenRaw : 0;
+      const stintCount = Math.max(1, Math.min(24, Number(q('newEvStintCount').value || 5)));
       const roundName = q('newEvRoundName').value.trim();
       const eventDateMs = q('newEvDate').value ? new Date(q('newEvDate').value + 'T00:00:00').getTime() : 0;
       if(!simgridLink){ alert('A SimGrid event link is required to create an event.'); return; }
-      if(![60, 30, 10, 5].includes(stintSlotMin)){ alert('Choose the time slots for the stint times (hourly, 30, 10 or 5 minutes).'); return; }
       try{
-        const result = await rtSaveEvent({ teamId: currentTeamId, teamName: currentTeamName, platform, simgridLink, raceNumber, car, stintCount, stintSlotMin, stintLenMin, roundName, eventDateMs });
-        currentEvents.unshift({ id: result.id, teamId: currentTeamId, teamName: currentTeamName, platform, simgridLink, simgridImageUrl: result.simgridImageUrl || '', raceNumber, car, stintCount, stintSlotMin, stintLenMin, roundName, eventDateMs, stintTimes: [], stints: [], availability: {}, finalized: false, acknowledgements: {} });
+        const result = await rtSaveEvent({ teamId: currentTeamId, teamName: currentTeamName, platform, simgridLink, raceNumber, car, stintCount, roundName, eventDateMs });
+        currentEvents.unshift({ id: result.id, teamId: currentTeamId, teamName: currentTeamName, platform, simgridLink, simgridImageUrl: result.simgridImageUrl || '', raceNumber, car, stintCount, roundName, eventDateMs, stintTimes: [], stints: [], availability: {}, finalized: false, acknowledgements: {} });
         currentEvents.sort(sortEventsSoonestFirst);
         renderEventsBody();
         renderClaimBody();
@@ -788,7 +689,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
     const myAvailableOnly = Array.isArray(myEntry.availableStints) ? myEntry.availableStints : [];
     const myAck = event.acknowledgements?.[key];
     const myAssignedStints = (event.stints||[]).filter(s => driverNameKey(s.driverName) === key).map(s => Number(s.index)+1);
-    const myAssignedStintsText = myAssignedStints.map(n => stintTimes[n-1] ? `Stint ${n} (${formatStintTimeLocal(event, stintTimes[n-1], n-1)})` : `Stint ${n}`).join(', ');
+    const myAssignedStintsText = myAssignedStints.map(n => stintTimes[n-1] ? `Stint ${n} (${formatStintTimeLocal(event, stintTimes[n-1])})` : `Stint ${n}`).join(', ');
     const header = `<div class="rt-event-head" style="${esc('border-radius:14px 14px 0 0;' + rtEventBannerStyle(event))}">
       <strong>${eventTitleLine(event)}</strong>
       ${event.simgridLink ? `<a href="${esc(event.simgridLink)}" target="_blank" rel="noopener">SimGrid ↗</a>` : ''}
@@ -797,7 +698,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
     let bodyHtml;
     if(!event.finalized){
       const groups = Array.from({length: stintCount}, (_,i) => {
-        const timeLabel = stintTimes[i] ? `<span>${esc(formatStintTimeLocal(event, stintTimes[i], i))}</span>` : '';
+        const timeLabel = stintTimes[i] ? `<span>${esc(formatStintTimeLocal(event, stintTimes[i]))}</span>` : '';
         return `<div class="rt-mystint-group">
           <div class="rt-mystint-stintlabel">Stint ${i+1}${timeLabel}</div>
           <div class="rt-mystint-pair">
@@ -846,9 +747,11 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
 
     body.innerHTML = `
       <div class="field-hint" style="margin-bottom:14px;">Claiming as <b>${esc(myDriverName)}</b> — <a href="#" id="claimSwitchName">not you? switch</a></div>
+      ${stepsStrip('driver')}
       ${rtTimezoneBarHtml()}
-      ${currentEvents.length ? currentEvents.map(claimEventBlockHtml).join('') : '<div class="empty">No events yet.</div>'}
+      ${currentEvents.length ? eventListHtml(claimEventBlockHtml) : '<div class="empty">No events yet. Your captain will add one soon.</div>'}
     `;
+    wireStrip(body);
     q('claimSwitchName')?.addEventListener('click', (e) => { e.preventDefault(); myDriverName = ''; renderClaimBody(); });
     wireTimezoneBar(() => renderClaimBody());
 
@@ -874,7 +777,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
           // drivers were reporting the site looked broken when it had
           // actually saved fine. A clear, unmissable confirmation now shows
           // right on the button itself.
-          btn.textContent = '✅ Saved!';
+          renderTabs(); btn.textContent = '✅ Saved!';
           btn.style.background = 'var(--ifwl-green)';
           btn.style.color = '#03211c';
           setTimeout(() => { btn.textContent = originalLabel; btn.style.background = ''; btn.style.color = ''; btn.disabled = false; }, 2500);
@@ -898,7 +801,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
       await rtAcknowledgeEvent(event.id, myDriverName, status, reason);
       const idx = currentEvents.findIndex(e => e.id === event.id);
       if(idx !== -1){ currentEvents[idx].acknowledgements = currentEvents[idx].acknowledgements || {}; currentEvents[idx].acknowledgements[driverNameKey(myDriverName)] = { driverName: myDriverName, status, reason, respondedAtMs: Date.now() }; }
-      renderClaimBody();
+      renderClaimBody(); renderTabs();
     }catch(e){ alert('Could not record your response: ' + e.message); }
   }
 
@@ -1539,7 +1442,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
      All teams, and the Discord draft image. Everything above this
      line is the old My Race Team code, carried over as it was.
      ============================================================ */
-  var tp = { teamId: null, ownTeamId: null, mine: null, detail: null, tier: 'full', perms: {}, tab: '', staffView: false, tsLoad: null, tsReady: false };
+  var tp = { teamId: null, ownTeamId: null, mine: null, detail: null, tier: 'full', perms: {}, tab: '', staffView: false, tsLoad: null, tsReady: false, hasSettings: false, guideRole: '' };
   function isOpsPlus(){ return !!(window.IFWL_REAL_OPS_PLUS || window.IFWL_OPS_PLUS); }
   function isOwnerRole(){ return !!(window.IFWL_REAL_OWNER || window.IFWL_OWNER); }
   function myId(){ return String(window.IFWL_AUTH && window.IFWL_AUTH.userId ? window.IFWL_AUTH.userId(window.IFWL_META) : ''); }
@@ -1561,17 +1464,20 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
 
   /* ---------------------------------------------------------------- shell */
   var VIEWS = [
-    ['apply', 'Race Teams'], ['roster', 'Roster & Branding'], ['scouting', 'Team Server Stats'], ['events', 'Events & Stints'],
-    ['claim', 'Claim Your Stints'], ['liveries', 'Liveries'], ['auditLog', 'Audit Log'], ['teams', 'All teams'], ['build', 'Build a team']
+    ['home', 'Home'], ['apply', 'Join a team'], ['roster', 'Roster'], ['settings', 'Settings'], ['scouting', 'Server stats'], ['events', 'Plan & allocate'],
+    ['claim', 'My stints'], ['liveries', 'Liveries'], ['auditLog', 'History'], ['guide', 'Guide'], ['teams', 'All teams'], ['build', 'Build a team']
   ];
   function mount(){
     var root = q('teamRoot'); if(!root) return false;
     root.innerHTML =
       '<div id="tpBanner" class="hidden"></div>' +
       '<div id="tpHead" class="hidden"></div>' +
-      '<div class="team-tabs" id="teamTabs" role="tablist"></div>' +
-      '<div class="team-view" data-team-view="apply"><section class="panel" id="rtApplyPanel"><div class="panel-head"><div><h3>Race Teams</h3><small>Start a team, or ask to join one that is already active</small></div></div><div class="panel-body"><div id="rtStatusBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
-      '<div class="team-view" data-team-view="roster"><section class="panel"><div class="panel-head"><div><h3 id="rosterHeading">Roster &amp; Branding</h3><small id="rosterSub">Your team, its roster and join requests</small></div></div><div class="panel-body"><div id="mrtBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
+      '<nav class="tp-nav" id="teamTabs" role="tablist" aria-label="Race team sections"></nav>' +
+      '<div class="tp-sub hidden" id="tpSubnav" role="tablist" aria-label="Section pages"></div>' +
+      '<div class="team-view" data-team-view="home"><div id="tpHome"><div class="empty">Loading&hellip;</div></div></div>' +
+      '<div class="team-view" data-team-view="apply"><section class="panel" id="rtApplyPanel"><div class="panel-head"><div><h3>Join or start a race team</h3><small>Ask to join a team that is already active, or apply to start your own</small></div></div><div class="panel-body"><div id="rtStatusBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
+      '<div class="team-view" data-team-view="roster"><section class="panel"><div class="panel-head"><div><h3 id="rosterHeading">Roster</h3><small id="rosterSub">Your team, its roster and join requests</small></div></div><div class="panel-body"><div id="mrtBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
+      '<div class="team-view" data-team-view="settings"><section class="panel"><div class="panel-head"><div><h3>Team settings</h3><small>Name, logo and background, full hub switch, leaving the team</small></div></div><div class="panel-body"><div id="mrtSettings"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
       '<div class="team-view" data-team-view="scouting">' +
         '<section class="panel"><div class="panel-head"><div><h3>Team Server &mdash; Driver Rankings</h3><small>Every driver who has set a lap on the IFWL teams server.</small></div></div><div class="panel-body"><div id="teamServerHint" class="field-hint" style="margin-bottom:12px;">Loading&hellip;</div><div class="table-wrap" id="teamServerTableWrap"></div></div></section>' +
         '<section class="panel" id="teamServerChartsPanel" style="display:none"><div class="panel-head"><div><h3>Driver Comparison Graphs</h3><small>Sector times and lap-time trace across every driver &mdash; see who is strongest, and where, before deciding who to place.</small></div></div><div class="panel-body">' +
@@ -1579,40 +1485,98 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
           '<div id="tsLeaders"></div><div class="ts-chart-grid" id="tsSectorCharts"></div><div id="tsLapTrace"></div>' +
           '<div class="ts-disclaimer">These graphs combine sectors and laps across every recorded session on the Team Server (different tracks and conditions included), so treat them as a general form and pace comparison rather than a like-for-like result.</div>' +
         '</div></section></div>' +
-      '<div class="team-view" data-team-view="events"><section class="panel"><div class="panel-head"><div><h3>Events &amp; Stints</h3><small id="eventsSubhead">Set up an event, see availability, allocate stints</small></div></div><div class="panel-body"><div id="eventsBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
-      '<div class="team-view" data-team-view="claim"><section class="panel"><div class="panel-head"><div><h3>Claim Your Stints</h3><small>Mark which stints you are free for, and respond to finalised plans</small></div></div><div class="panel-body"><div id="claimBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
+      '<div class="team-view" data-team-view="events"><section class="panel"><div class="panel-head"><div><h3>Plan &amp; allocate</h3><small id="eventsSubhead">Set up an event, see who is free, allocate stints and tell the drivers</small></div></div><div class="panel-body"><div id="eventsBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
+      '<div class="team-view" data-team-view="claim"><section class="panel"><div class="panel-head"><div><h3>My stints</h3><small>Say which stints you are free for, and answer finalised plans</small></div></div><div class="panel-body"><div id="claimBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
       '<div class="team-view" data-team-view="liveries"><section class="panel"><div class="panel-head"><div><h3>IFWL Racing Team Liveries</h3><small>Browse and request a livery for your inbox, or add one with the upload password</small></div></div><div class="panel-body"><div id="liveriesBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
-      '<div class="team-view" data-team-view="auditLog"><section class="panel"><div class="panel-head"><div><h3>Audit Log</h3><small>Every event created, edited, finalised or deleted for this team, and who did it</small></div></div><div class="panel-body"><div id="auditLogBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
+      '<div class="team-view" data-team-view="auditLog"><section class="panel"><div class="panel-head"><div><h3>History</h3><small>Every event created, edited, finalised or deleted for this team, and who did it</small></div></div><div class="panel-body"><div id="auditLogBody"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
+      '<div class="team-view" data-team-view="guide"><div id="tpGuide"></div></div>' +
       '<div class="team-view" data-team-view="teams"><section class="panel"><div class="panel-head"><div><h3>All teams</h3><small>Applications, every active team, and the full hub switch</small></div></div><div class="panel-body"><div id="tpTeams"><div class="empty">Loading&hellip;</div></div></div></section></div>' +
       '<div class="team-view" data-team-view="build"><section class="panel"><div class="panel-head"><div><h3>Build a team</h3><small>Name a team, choose its owner, managers and drivers &mdash; they are placed straight away</small></div></div><div class="panel-body"><div id="tpBuild"></div></div></section></div>';
     return true;
   }
 
+  /* ---- which pages exist right now, and how they are grouped into the top bar */
+  function teamIsLive(){ return !!(tp.teamId && tp.detail && tp.detail.team && tp.detail.team.status === 'active'); }
   function tabsNow(){
     var t = [];
     if(!tp.teamId) t.push('apply');
+    else if(!teamIsLive()) t.push('roster');
     else {
-      t.push('roster');
+      t.push('home', 'roster');
+      if(tp.hasSettings) t.push('settings');
       if(tp.tier === 'full'){
-        t.push('scouting', 'events', 'claim', 'liveries');
+        t.push('claim');
+        if(tp.perms && tp.perms.canManageEvents) t.push('events');
+        t.push('scouting', 'liveries');
         if(tp.perms && tp.perms.canManageEvents) t.push('auditLog');
       }
     }
+    t.push('guide');
     if(isOpsPlus()) t.push('teams', 'build');
     return t;
   }
   function viewLabel(id){
-    if(id === 'roster') return (tp.perms && (tp.perms.canAppointManagers || tp.perms.canHandleRequests)) ? 'Roster & Branding' : 'My Race Team';
+    if(id === 'roster') return 'Roster';
     var v = VIEWS.filter(function(x){ return x[0] === id; })[0]; return v ? v[1] : id;
+  }
+  var ICONS = {
+    home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/>',
+    stints: '<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="m9 15 2 2 4-4"/>',
+    team: '<circle cx="9" cy="8.5" r="3.2"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M16 5.6a3.2 3.2 0 0 1 0 5.8M18 14.8c2 .7 3.5 2.4 3.5 5.2"/>',
+    tools: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>',
+    guide: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.6 2.2c-.8.5-1.2 1-1.2 1.9"/><circle cx="12" cy="17" r=".6" fill="currentColor"/>',
+    staff: '<path d="M12 3 4.5 6v5.5c0 4.4 3 7.7 7.5 9.5 4.5-1.8 7.5-5.1 7.5-9.5V6z"/><path d="m9 12 2.2 2.2L15.5 10"/>',
+    join: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>'
+  };
+  function icon(id){ return '<svg class="tp-ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[id] || '') + '</svg>'; }
+  var SUBLABEL = { claim: 'My stints', events: 'Plan & allocate', roster: 'Roster', settings: 'Settings', scouting: 'Server stats', liveries: 'Liveries', auditLog: 'History', teams: 'All teams', build: 'Build a team' };
+  function groupsNow(list){
+    function pick(ids){ return ids.filter(function(i){ return list.indexOf(i) >= 0; }); }
+    var defs = [
+      ['join', 'Join a team', ['apply']],
+      ['home', 'Home', ['home']],
+      ['stints', 'Stints', ['claim', 'events']],
+      ['team', (tp.perms && (tp.perms.canAppointManagers || tp.perms.canHandleRequests)) ? 'Team' : 'My team', ['roster', 'settings']],
+      ['tools', 'Tools', ['scouting', 'liveries', 'auditLog']],
+      ['guide', 'Guide', ['guide']],
+      ['staff', 'Staff', ['teams', 'build']]
+    ];
+    if(!teamIsLive() && tp.teamId) defs[3][1] = 'My team';
+    return defs.map(function(g){ return { id: g[0], label: g[1], views: pick(g[2]) }; }).filter(function(g){ return g.views.length; });
+  }
+  tp.lastIn = {};
+  function badgeFor(gid){
+    var n = 0;
+    if(gid === 'stints') n = myTodo().length;
+    if(gid === 'team' && tp.perms && tp.perms.canHandleRequests && tp.detail && tp.detail.team) n = (tp.detail.team.pendingRequests || []).length;
+    return n > 0 ? '<span class="tp-badge" aria-label="' + n + ' waiting">' + (n > 9 ? '9+' : n) + '</span>' : '';
   }
   function renderTabs(){
     var list = tabsNow();
     if(list.indexOf(tp.tab) < 0) tp.tab = list[0];
-    q('teamTabs').innerHTML = list.map(function(id){
-      return '<button class="team-tab' + (id === tp.tab ? ' active' : '') + '" role="tab" data-team-view="' + id + '" type="button">' + esc(viewLabel(id)) + '</button>';
+    var groups = groupsNow(list);
+    var cur = groups.filter(function(g){ return g.views.indexOf(tp.tab) >= 0; })[0] || groups[0];
+    if(cur) tp.lastIn[cur.id] = tp.tab;
+    q('teamTabs').innerHTML = groups.map(function(g){
+      return '<button class="tp-nb' + (g === cur ? ' active' : '') + '" role="tab" aria-selected="' + (g === cur) + '" data-team-group="' + g.id + '" type="button">' + icon(g.id) + '<span class="tp-nl">' + esc(g.label) + '</span>' + badgeFor(g.id) + '</button>';
     }).join('');
+    q('teamTabs').querySelectorAll('.tp-nb').forEach(function(b){
+      b.addEventListener('click', function(){
+        var g = groups.filter(function(x){ return x.id === b.getAttribute('data-team-group'); })[0];
+        showTab((tp.lastIn[g.id] && g.views.indexOf(tp.lastIn[g.id]) >= 0) ? tp.lastIn[g.id] : g.views[0]);
+      });
+    });
+    var sub = q('tpSubnav');
+    if(cur && cur.views.length > 1){
+      sub.classList.remove('hidden');
+      sub.innerHTML = cur.views.map(function(id){
+        var lab = SUBLABEL[id] || viewLabel(id);
+        if(id === 'events' && !(tp.perms && tp.perms.canManageEvents)) lab = 'All events';
+        return '<button class="tp-sb' + (id === tp.tab ? ' active' : '') + '" role="tab" aria-selected="' + (id === tp.tab) + '" data-team-view="' + id + '" type="button">' + esc(lab) + '</button>';
+      }).join('');
+      sub.querySelectorAll('.tp-sb').forEach(function(b){ b.addEventListener('click', function(){ showTab(b.getAttribute('data-team-view')); }); });
+    } else { sub.classList.add('hidden'); sub.innerHTML = ''; }
     document.querySelectorAll('#teamRoot .team-view').forEach(function(v){ v.classList.toggle('active', v.getAttribute('data-team-view') === tp.tab); });
-    q('teamTabs').querySelectorAll('.team-tab').forEach(function(b){ b.addEventListener('click', function(){ showTab(b.getAttribute('data-team-view')); }); });
   }
   function showTab(id){
     tp.tab = id; renderTabs();
@@ -1620,7 +1584,9 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
     if(id === 'teams') renderAllTeams();
     if(id === 'build') renderBuild();
     if(id === 'apply') initApplyPanel(tp.mine || {});
-    try{ window.scrollTo({ top: 0, behavior: 'smooth' }); }catch(_){}
+    if(id === 'home') renderHome();
+    if(id === 'guide') renderGuide();
+    try{ window.scrollTo({ top: Math.max(0, (q('teamRoot').getBoundingClientRect().top + window.pageYOffset) - 70), behavior: 'smooth' }); }catch(_){}
   }
   window.switchTeamView = showTab;
 
@@ -1672,32 +1638,38 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
   }
 
   async function renderTeamPanels(){
-    renderHead(); renderBanner(); renderTabs();
+    currentEvents = [];
+    renderHead(); renderBanner();
     await renderRoster(q('mrtBody'));
+    q('rosterSub').textContent = tp.perms.canHandleRequests ? 'Join requests and everyone on the team' : 'Everyone on your team';
+    renderTabs();
     if(tp.tier === 'full' && tp.detail.team.status === 'active'){
-      q('rosterSub').textContent = tp.perms.canAppointManagers ? 'Details, managers, join requests and roster' : tp.perms.canHandleRequests ? 'Join requests and roster' : 'Your team and its roster';
       tp.tsReady = false;
       await initEventsPanel();
       renderLiveriesBody();
       if(currentIsOwner) renderAuditLog();
     }
+    renderHome(); renderGuide(); renderTabs();
   }
 
   /* Pop-up / DM link: licence-teams.html?event=<id> opens Claim Your Stints on that event */
-  function focusEvent(eventId){
+  function focusEvent(eventId, view){
     if(!eventId || tp.tab === undefined) return false;
-    if(tabsNow().indexOf('claim') < 0) return false;
-    showTab('claim');
-    const sel = '[data-claim-event-id="' + (window.CSS && CSS.escape ? CSS.escape(eventId) : eventId) + '"]';
+    view = view || 'claim';
+    if(tabsNow().indexOf(view) < 0) return false;
+    showTab(view);
+    const attr = view === 'events' ? 'data-rt-event-id' : 'data-claim-event-id';
+    const sel = '[' + attr + '="' + (window.CSS && CSS.escape ? CSS.escape(eventId) : eventId) + '"]';
     setTimeout(function(){
       const el = document.querySelector(sel);
       if(!el) return;
+      const det = el.closest('details'); if(det) det.open = true;
       try{ el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }catch(_){}
       el.classList.add('rt-flash'); setTimeout(function(){ el.classList.remove('rt-flash'); }, 2600);
-    }, 120);
+    }, 160);
     return true;
   }
-  window.rtFocusEvent = focusEvent;
+  window.rtFocusEvent = function(id){ return focusEvent(id, 'claim'); };
   function consumeEventParam(){
     let id = '';
     try{ id = new URLSearchParams(location.search).get('event') || ''; }catch(_){}
@@ -1716,24 +1688,265 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
       try{ await loadTeam(mine.teamId); }
       catch(e){ q('mrtBody').innerHTML = '<div class="empty">Could not load team: ' + esc(errText(e)) + '</div>'; tp.teamId = mine.teamId; renderTabs(); return; }
     }
-    if(force !== 'keep') tp.tab = 'roster';
+    if(force !== 'keep') tp.tab = 'home';
     await renderTeamPanels();
     renderTabs();
     if(!tp.staffView) consumeEventParam();
   }
   async function openTeamAsStaff(teamId){
     try{ await loadTeam(teamId); }catch(e){ toast(errText(e), true); return; }
-    tp.staffView = true; tp.tab = 'roster'; await renderTeamPanels(); renderTabs();
+    tp.staffView = true; tp.tab = 'home'; await renderTeamPanels(); renderTabs();
     try{ window.scrollTo({ top: 0, behavior: 'smooth' }); }catch(_){}
   }
   async function refreshTeam(){
     if(!tp.teamId) return;
     try{ await loadTeam(tp.teamId); }catch(e){ toast(errText(e), true); return; }
-    renderHead(); renderBanner(); renderTabs();
+    renderHead(); renderBanner();
     await renderRoster(q('mrtBody'));
-    renderEventsBody(); renderClaimBody();
+    renderTabs();
+    if(tp.tier === 'full' && teamIsLive()){ renderEventsBody(); renderClaimBody(); }
+    renderHome();
   }
 
+
+  /* ---------------------------------------------------------------- Home: what needs doing, for a driver and for a captain */
+  function startOfToday(){ var d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }
+  function isPastEvent(ev){ return !!ev.eventDateMs && ev.eventDateMs < startOfToday(); }
+  function eventListHtml(fn){
+    var up = currentEvents.filter(function(e){ return !isPastEvent(e); });
+    var past = currentEvents.filter(isPastEvent).sort(function(a, b){ return b.eventDateMs - a.eventDateMs; });
+    var h = up.length ? up.map(fn).join('') : '<div class="empty">No upcoming events.</div>';
+    if(past.length) h += '<details class="tp-past"><summary>Past events (' + past.length + ')</summary>' + past.map(fn).join('') + '</details>';
+    return h;
+  }
+  function firstName(n){ return (plainName(n).split(/\s+/)[0] || ''); }
+  function evShort(ev){
+    var bits = [];
+    if(ev.roundName) bits.push(ev.roundName);
+    if(ev.eventDateMs) bits.push(new Date(ev.eventDateMs).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }));
+    if(!bits.length) bits.push('Car #' + (ev.raceNumber || '-'));
+    return bits.join(' · ');
+  }
+  /* where does THIS driver stand on an event */
+  function myState(ev){
+    var key = driverNameKey(myDriverName);
+    if(!ev.finalized){
+      var a = (ev.availability || {})[key];
+      return a ? { kind: 'avail-sent', text: 'Availability sent' } : { kind: 'avail-needed', text: 'Tell the team which stints you can do' };
+    }
+    var ack = (ev.acknowledgements || {})[key];
+    var mine = (ev.stints || []).filter(function(s){ return driverNameKey(s.driverName) === key; }).map(function(s){ return Number(s.index) + 1; });
+    var stintTxt = mine.length ? 'Stint' + (mine.length > 1 ? 's ' : ' ') + mine.join(', ') : '';
+    if(ack && ack.status === 'pending') return { kind: 'confirm-needed', text: mine.length ? 'You are down for ' + stintTxt + ' - confirm you can do it' : 'Plan finalised - please reply' };
+    if(ack && ack.status === 'yes') return { kind: 'confirmed', text: 'You are in' + (stintTxt ? ': ' + stintTxt : '') };
+    if(ack && ack.status === 'no') return { kind: 'declined', text: 'You said you cannot make it' };
+    return { kind: 'none', text: 'Not on the plan for this event' };
+  }
+  function myTodo(){
+    if(tp.tier !== 'full' || !myDriverName || !teamIsLive()) return [];
+    return currentEvents.filter(function(e){ return !isPastEvent(e); }).map(function(e){ return { ev: e, st: myState(e) }; })
+      .filter(function(x){ return x.st.kind === 'avail-needed' || x.st.kind === 'confirm-needed'; });
+  }
+  function teamState(ev){
+    var avail = ev.availability || {};
+    if(!ev.finalized){
+      var responded = currentRosterNames.filter(function(n){ return !!avail[driverNameKey(n)]; }).length;
+      return { finalised: false, responded: responded, total: currentRosterNames.length };
+    }
+    var acks = Object.keys(ev.acknowledgements || {}).map(function(k){ return ev.acknowledgements[k]; });
+    return { finalised: true, yes: acks.filter(function(a){ return a.status === 'yes'; }).length, no: acks.filter(function(a){ return a.status === 'no'; }).length,
+      pend: acks.filter(function(a){ return a.status === 'pending'; }).length, resend: rtNeedsResend(ev) };
+  }
+  function goTo(view, eventId){
+    if(eventId && (view === 'claim' || view === 'events')) focusEvent(eventId, view); else showTab(view);
+  }
+  function todoCard(cls, title, detail, btnLabel, view, eventId){
+    return '<div class="tp-todo ' + cls + '"><div class="tp-todo-main"><strong>' + esc(title) + '</strong><span>' + esc(detail) + '</span></div>' +
+      (btnLabel ? '<button class="btn ' + (cls === 'urgent' ? 'teal' : 'ghost') + '" type="button" data-go="' + esc(view) + '"' + (eventId ? ' data-event="' + esc(eventId) + '"' : '') + '>' + esc(btnLabel) + '</button>' : '') + '</div>';
+  }
+  function tile(view, ic, title, text){
+    return '<button type="button" class="tp-tile" data-go="' + view + '">' + icon(ic) + '<strong>' + esc(title) + '</strong><span>' + esc(text) + '</span></button>';
+  }
+  function renderHome(){
+    var box = q('tpHome'); if(!box) return;
+    var d = tp.detail; if(!d || !d.team){ box.innerHTML = ''; return; }
+    var t = d.team, P = tp.perms || {}, full = tp.tier === 'full', tabs = tabsNow();
+    var isLead = !!(P.canManageEvents || P.canHandleRequests || P.canAppointManagers);
+    var driverSide = !tp.staffView || !!myDriverName;
+    var html = '';
+
+    /* hello */
+    var who = myDriverName ? firstName(myDriverName) : '';
+    var title = tp.staffView ? 'Staff view of ' + t.teamName : (who ? 'Hi ' + who : 'Welcome back');
+    var sub = isLead ? 'Here is what needs your attention for ' + t.teamName + '.' : 'Here is what you need to do for ' + t.teamName + '.';
+    html += '<div class="tp-hello"><h3>' + esc(title) + '</h3><p>' + esc(sub) + '</p></div>';
+
+    /* drivers: what needs me */
+    if(full && driverSide){
+      var todo = myTodo(), cards = '';
+      if(!myDriverName){
+        cards += todoCard('urgent', 'Pick which roster name is you', 'Do this once and the page remembers it on this device.', 'Choose my name', 'claim');
+      } else if(todo.length){
+        todo.forEach(function(x){
+          var confirmN = x.st.kind === 'confirm-needed';
+          cards += todoCard('urgent', evShort(x.ev), x.st.text, confirmN ? 'Reply now' : 'Set availability', 'claim', x.ev.id);
+        });
+      } else {
+        var nextEv = currentEvents.filter(function(e){ return !isPastEvent(e); })[0];
+        cards += todoCard('ok', 'You are all caught up', nextEv ? 'Next event: ' + evShort(nextEv) + ' (' + myState(nextEv).text.toLowerCase() + ').' : 'Nothing to answer right now. New events show up here.', '', '');
+      }
+      html += '<section class="tp-sec"><h4>For you</h4>' + cards + '</section>';
+    }
+
+    /* captains / managers: what needs the team run */
+    if(isLead){
+      var lead = '';
+      var pend = (t.pendingRequests || []).length;
+      if(P.canHandleRequests && pend) lead += todoCard('urgent', pend + ' join request' + (pend === 1 ? '' : 's') + ' waiting', 'Drivers asked to join ' + t.teamName + '. Place them in PC or Console, or decline.', 'Review requests', 'roster');
+      if(full && P.canManageEvents){
+        var ups = currentEvents.filter(function(e){ return !isPastEvent(e); });
+        if(!currentEvents.length) lead += todoCard('urgent', 'No events yet', 'Create your first event so drivers can say when they are free.', 'Create an event', 'events');
+        ups.forEach(function(e){
+          var s = teamState(e);
+          if(!s.finalised){
+            var left = s.total - s.responded;
+            lead += todoCard(left > 0 ? 'warn' : 'ok', evShort(e) + ' - planning', s.responded + ' of ' + s.total + ' drivers have answered' + (left > 0 ? ', ' + left + ' to chase.' : '. Ready to allocate stints.'), left > 0 ? 'Open planner' : 'Allocate stints', 'events', e.id);
+          } else {
+            var bad = s.resend || s.no > 0 || s.pend > 0;
+            lead += todoCard(bad ? 'warn' : 'ok', evShort(e) + ' - finalised', s.yes + ' confirmed, ' + s.pend + ' waiting, ' + s.no + ' declined' + (s.resend ? '. Some drivers were not reached.' : '.'), 'Open planner', 'events', e.id);
+          }
+        });
+      }
+      if(d.canManage && !t.logoUrl) lead += todoCard('warn', 'Add a team logo', 'It shows on every member\'s licence card and in the Driver Directory.', 'Add logo', 'settings');
+      if(lead) html += '<section class="tp-sec"><h4>Running the team</h4>' + lead + '</section>';
+      else if(!full) html += '';
+    }
+
+    /* upcoming events (compact) */
+    if(full){
+      var upc = currentEvents.filter(function(e){ return !isPastEvent(e); }).slice(0, 4);
+      if(upc.length){
+        html += '<section class="tp-sec"><h4>Coming up</h4><div class="tp-evlist">' + upc.map(function(e){
+          var dt = e.eventDateMs ? new Date(e.eventDateMs) : null;
+          var st = (myDriverName && driverSide) ? myState(e) : null;
+          var chip = st ? '<span class="tp-chip ' + (st.kind === 'confirmed' ? 'full' : st.kind === 'declined' ? 'warn' : st.kind.indexOf('needed') > 0 ? 'warn' : '') + '">' + esc(st.kind === 'avail-needed' ? 'Needs you' : st.kind === 'confirm-needed' ? 'Reply needed' : st.kind === 'confirmed' ? 'In' : st.kind === 'avail-sent' ? 'Sent' : st.kind === 'declined' ? 'Declined' : 'Not on plan') + '</span>'
+            : '<span class="tp-chip ' + (e.finalized ? 'full' : '') + '">' + (e.finalized ? 'Finalised' : 'Planning') + '</span>';
+          return '<button type="button" class="tp-ev" data-go="' + (P.canManageEvents && !driverSide ? 'events' : 'claim') + '" data-event="' + esc(e.id) + '">' +
+            '<span class="tp-ev-date">' + (dt ? '<b>' + dt.getDate() + '</b>' + dt.toLocaleDateString(undefined, { month: 'short' }) : '<b>TBC</b>') + '</span>' +
+            '<span class="tp-ev-main"><strong>' + esc(e.roundName || 'Event') + '</strong><span>' + esc('#' + (e.raceNumber || '-') + ' ' + (e.car || 'Car TBC')) + ' &middot; ' + esc(e.platform === 'console' ? 'Console' : 'PC') + ' &middot; ' + (e.stintCount || 0) + ' stints</span></span>' + chip + '</button>';
+        }).join('') + '</div></section>';
+      }
+    } else {
+      html += '<section class="tp-sec">' + tierNote() + '</section>';
+    }
+
+    /* quick links */
+    var tl = '';
+    if(tabs.indexOf('claim') >= 0) tl += tile('claim', 'stints', 'My stints', 'Say when you are free, confirm your plan');
+    if(tabs.indexOf('events') >= 0) tl += tile('events', 'stints', 'Plan & allocate', 'Create events, allocate stints');
+    tl += tile('roster', 'team', 'Roster', 'Your team mates' + (P.canHandleRequests ? ' and join requests' : ''));
+    if(tabs.indexOf('settings') >= 0) tl += tile('settings', 'team', 'Settings', 'Name, logo and background');
+    if(tabs.indexOf('scouting') >= 0) tl += tile('scouting', 'tools', 'Server stats', 'Compare lap times');
+    if(tabs.indexOf('liveries') >= 0) tl += tile('liveries', 'tools', 'Liveries', 'Get your team livery');
+    tl += tile('guide', 'guide', 'How it works', 'Step by step, for drivers and captains');
+    html += '<section class="tp-sec"><h4>Jump to</h4><div class="tp-tiles">' + tl + '</div></section>';
+
+    box.innerHTML = html;
+    box.querySelectorAll('[data-go]').forEach(function(b){ b.addEventListener('click', function(){ goTo(b.getAttribute('data-go'), b.getAttribute('data-event') || ''); }); });
+  }
+
+  /* ---------------------------------------------------------------- Guide: plain step-by-step for drivers and captains */
+  var GUIDE = {
+    driver: {
+      title: 'I am a driver in a team',
+      intro: 'Your job is two taps per event: say when you are free, then say yes or no once the captain has made the plan.',
+      steps: [
+        ['Find your name', 'Open <b>Stints</b>. The first time, pick which roster name is you. The page remembers it on this device. If your name is not in the list, ask your captain to place you (they do it on the Roster page).', 'claim', 'Open My stints'],
+        ['Check your time zone', 'Stint times are shown in <b>your</b> local time. The bar at the top of My stints shows the zone being used. If it is wrong, change it there.', 'claim', ''],
+        ['Say when you are free', 'Each event shows its stints. For every stint tap <b>Available</b> if you can drive it, <b>Backup</b> if you could cover it when plans change, or neither if you cannot. Then press <b>Save my availability</b>. You can change it again any time until the captain finalises.', 'claim', 'Set my availability'],
+        ['Wait for the plan', 'When the captain finalises the stints you get a pop-up on the site, and a Discord DM if the captain switched DMs on. Your <b>Home</b> page also shows it under "For you" with a red number on the Stints button.', 'home', 'Go to Home'],
+        ['Say yes or no', 'Open the event and press <b>Yes, I am in</b> or <b>No, can\'t make it</b> (add a quick reason). If the captain changes your stints later you are asked again. If nothing of yours changed, your answer stays.', 'claim', 'Reply to a plan'],
+        ['Get ready to race', 'The event card has a <b>SimGrid</b> link to register. The <b>Tools &gt; Liveries</b> page lets you request the team livery to your inbox, and <b>Server stats</b> shows how everyone is lapping on the teams server.', 'liveries', 'See liveries']
+      ],
+      faq: [
+        ['What is the difference between Available and Backup?', 'Available means "I can drive this stint". Backup means "I could cover it if someone drops out". You can tick one, both or neither. Nothing is locked in until the captain finalises the plan.'],
+        ['I ticked the wrong stints.', 'Open My stints, change the buttons and press Save my availability again. This works while the event is still on Planning.'],
+        ['I pressed No by mistake.', 'Tell your captain in Discord straight away so they can adjust the plan.'],
+        ['The times look wrong.', 'Check the time zone bar at the top of My stints. Times are shown in the zone on that bar.'],
+        ['How do I leave the team?', 'Go to <b>Team &gt; Roster</b> and use <b>Leave this team</b> at the bottom of the page.']
+      ]
+    },
+    captain: {
+      title: 'I am a captain or manager',
+      intro: 'Run it in this order: roster, event, availability, allocate, finalise, check replies. Managers can do everything the captain does except change team settings.',
+      steps: [
+        ['Build your roster', 'Drivers find your team under <b>Join a team</b> and press Request to join. You then see them under <b>Team &gt; Roster &gt; Pending join requests</b> (the Team button shows a red number). Press <b>Place in PC</b> or <b>Place in Console</b>, or <b>Decline</b>. The owner can appoint up to 6 managers from the same page.', 'roster', 'Open Roster'],
+        ['Brand the team', 'In <b>Team &gt; Settings</b> set the team name, logo and page background. The logo shows with a glowing outline on every member\'s licence card and in the Driver Directory, so use something that reads clearly when small.', 'settings', 'Open Settings'],
+        ['Create an event', 'Go to <b>Stints &gt; Plan &amp; allocate</b> and open <b>Create an event</b>. Add the date, round name, car number, car and the <b>SimGrid link</b> (required). Choose PC or Console and how many stints the race has. Press Create event.', 'events', 'Create an event'],
+        ['Let drivers answer', 'Drivers tick their stints. The event shows a table of who said Available or Backup for each stint and a count such as "4 of 7 responded". Your Home page lists events where drivers still need chasing.', 'home', 'Go to Home'],
+        ['Allocate the stints', 'Under Stint allocation pick a driver for each stint. The list tags each name as Available or Backup. Set the start time for each stint and press <b>Save stint times</b>.', 'events', 'Open the planner'],
+        ['Finalise and tell the drivers', 'Press <b>Populate stints</b>. Drivers get a pop-up on the site. Tick <b>Also send changed drivers a Discord DM</b> if you want DMs too. <b>Make draft image</b> builds a picture of the plan for Discord.', 'events', ''],
+        ['Check the replies', 'The Acknowledgements box shows who confirmed, who declined and why, and who has not answered. If a Discord DM did not get through, press <b>Re-send to drivers not reached</b>.', 'events', ''],
+        ['Change the plan later', 'Change the allocation and press <b>Update stints</b>. Only drivers whose own stints or times changed are asked again. Everyone else keeps their confirmation.', 'events', '']
+      ],
+      faq: [
+        ['What is the difference between a standard and a full team?', 'A standard team has a name, logo, roster, join requests and shows on every member\'s licence. The full team hub adds Stints, Server stats, Liveries and History. Only the League Owner switches the full hub on.'],
+        ['A driver is missing from the stint list.', 'They need to be on the roster first. Place them from Team &gt; Roster and they appear in the list.'],
+        ['I created an event by mistake.', 'Use <b>Delete event</b> on the event card. This cannot be undone.'],
+        ['Who changed what?', 'The <b>Tools &gt; History</b> page lists every event created, edited, finalised or deleted and who did it.'],
+        ['I cannot edit the team name or logo.', 'Editing the team needs live Gold Patreon, or a donation staff have verified. Your team and roster stay safe in the meantime.']
+      ]
+    },
+    join: {
+      title: 'I am not in a team yet',
+      intro: 'There are two ways in: ask to join a team that exists, or apply to start your own.',
+      steps: [
+        ['Ask to join a team', 'On the <b>Join a team</b> page you see every active team. Press <b>Request to join</b> on the one you want. The captain or a manager places you in the PC or Console roster.', 'apply', 'See teams'],
+        ['Or start your own', 'Type a team name and press <b>Apply to create a race team</b>. Staff approve it, then you can run the roster and logo. Ask IFWL to switch on the full team hub if you want stint planning.', 'apply', 'Apply now'],
+        ['Once you are placed', 'This page changes to your team\'s Home page. Come back to this guide any time from the Guide button.', 'guide', '']
+      ],
+      faq: [
+        ['Can I be in more than one team?', 'No. A driver is on one race team at a time. Leave your current one first.'],
+        ['How long does approval take?', 'Staff approve applications by hand, so it depends on when they next look. Ask in Discord if it has been a while.']
+      ]
+    }
+  };
+  function guideDefault(){
+    if(!tp.teamId) return 'join';
+    var P = tp.perms || {};
+    return (P.canManageEvents || P.canHandleRequests || P.canAppointManagers) ? 'captain' : 'driver';
+  }
+  function renderGuide(which){
+    var box = q('tpGuide'); if(!box) return;
+    if(which) tp.guideRole = which;
+    var cur = tp.guideRole || guideDefault();
+    var g = GUIDE[cur];
+    var tabs = [['driver', 'Drivers'], ['captain', 'Captains & managers'], ['join', 'Joining a team']];
+    var html = '<div class="tp-guide-head"><h3>How this page works</h3><p>Pick the one that fits you.</p>' +
+      '<div class="tp-seg" role="tablist">' + tabs.map(function(t){ return '<button type="button" role="tab" class="tp-seg-b' + (t[0] === cur ? ' active' : '') + '" data-guide="' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div></div>' +
+      '<div class="tp-guide-intro"><h4>' + esc(g.title) + '</h4><p>' + esc(g.intro) + '</p></div><ol class="tp-steps-list">' +
+      g.steps.map(function(s, i){
+        var can = s[2] && (s[2] === 'guide' || s[2] === 'apply' ? true : tabsNow().indexOf(s[2]) >= 0);
+        return '<li><span class="tp-step-n">' + (i + 1) + '</span><div class="tp-step-b"><strong>' + esc(s[0]) + '</strong><p>' + s[1] + '</p>' +
+          (s[3] && can ? '<button type="button" class="btn ghost" data-go="' + s[2] + '">' + esc(s[3]) + '</button>' : '') + '</div></li>';
+      }).join('') + '</ol><h4 class="tp-h">Common questions</h4>' +
+      g.faq.map(function(f){ return '<details class="tp-faq"><summary>' + esc(f[0]) + '</summary><p>' + f[1] + '</p></details>'; }).join('');
+    box.innerHTML = html;
+    box.querySelectorAll('[data-guide]').forEach(function(b){ b.addEventListener('click', function(){ renderGuide(b.getAttribute('data-guide')); }); });
+    box.querySelectorAll('[data-go]').forEach(function(b){ b.addEventListener('click', function(){ showTab(b.getAttribute('data-go')); }); });
+  }
+  /* a short "how this works" strip at the top of the stint pages */
+  function stepsStrip(kind){
+    var s = kind === 'captain'
+      ? ['Create the event', 'Drivers say when they are free', 'You allocate stints and times, then press Populate', 'Drivers confirm']
+      : ['Tap Available or Backup for each stint', 'Press Save', 'Wait for the captain\'s plan', 'Answer Yes or No'];
+    return '<div class="tp-strip" aria-label="How stints work">' + s.map(function(x, i){ return '<span class="tp-strip-i"><b>' + (i + 1) + '</b>' + esc(x) + '</span>'; }).join('') +
+      '<button type="button" class="tp-strip-help" data-strip-guide="' + (kind === 'captain' ? 'captain' : 'driver') + '">Full guide</button></div>';
+  }
+  function wireStrip(scope){
+    var b = scope && scope.querySelector('[data-strip-guide]');
+    if(b) b.addEventListener('click', function(){ tp.guideRole = b.getAttribute('data-strip-guide'); showTab('guide'); });
+  }
 
   /* ---------------------------------------------------------------- Roster & Branding */
   function nameOf(d, id){ var n = (d.nameMap || {})[id]; return n ? plainName(n) : String(id); }
@@ -1749,6 +1962,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
     if(!d || !d.team){ container.innerHTML = '<div class="empty">No team loaded.</div>'; return; }
     var team = d.team, me = myId();
     var P = tp.perms || {};
+    tp.hasSettings = false;
     if(team.status === 'pending'){
       container.innerHTML = '<div class="notice-card">Your application for <strong>' + esc(team.teamName) + '</strong> is still awaiting staff approval &mdash; you will be able to manage it as soon as it is approved.</div>';
       return;
@@ -1769,7 +1983,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
 
     var pending = (team.pendingRequests || []);
     var pendingRows = P.canHandleRequests ? (pending.map(function(id){
-      return '<div class="note-item tp-row"><strong>' + esc(nameOf(d, id)) + '</strong><div class="tp-actions">' +
+      return '<div class="tp-person"><span class="tp-av">' + esc(initials(nameOf(d, id))) + '</span><div class="tp-pname"><strong>' + esc(nameOf(d, id)) + '</strong><small>Asked to join</small></div><div class="tp-actions">' +
         '<button class="btn teal" data-place="' + esc(id) + '" data-platform="pc" type="button">Place in PC</button>' +
         '<button class="btn teal" data-place="' + esc(id) + '" data-platform="console" type="button">Place in Console</button>' +
         '<button class="btn ghost" data-reject="' + esc(id) + '" type="button">Decline</button></div></div>';
@@ -1777,7 +1991,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
 
     function rosterRow(id){
       var isM = isMgrId(id);
-      return '<div class="note-item tp-row"><div><strong>' + esc(nameOf(d, id)) + '</strong>' + (isM ? ' <span class="tp-chip mgr">Manager</span>' : '') + '</div>' +
+      return '<div class="tp-person"><span class="tp-av">' + esc(initials(nameOf(d, id))) + '</span><div class="tp-pname"><strong>' + esc(nameOf(d, id)) + '</strong>' + (isM ? '<span class="tp-chip mgr">Manager</span>' : '') + '</div>' +
         ((canManage) ? '<div class="tp-actions">' +
           '<button class="btn ghost" data-mgr="' + esc(id) + '" data-on="' + (isM ? '0' : '1') + '" type="button">' + (isM ? 'Remove manager' : 'Make manager') + '</button>' +
           '<button class="btn ghost" data-remove="' + esc(id) + '" type="button">Remove</button></div>' : '') + '</div>';
@@ -1786,51 +2000,59 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
     var coRows = (team.consoleRoster || []).map(rosterRow).join('') || '<div class="empty">No Console drivers yet.</div>';
 
     var ownerLine = team.ownerId
-      ? '<div class="note-item tp-row"><div><strong>' + esc(nameOf(d, team.ownerId)) + '</strong> <span class="tp-chip role">Owner</span>' + (isMgrId(team.ownerId) ? ' <span class="tp-chip mgr">Manager</span>' : '') + '</div>' +
+      ? '<div class="tp-person"><span class="tp-av">' + esc(initials(nameOf(d, team.ownerId))) + '</span><div class="tp-pname"><strong>' + esc(nameOf(d, team.ownerId)) + '</strong><span class="tp-chip role">Owner</span>' + (isMgrId(team.ownerId) ? '<span class="tp-chip mgr">Manager</span>' : '') + '</div>' +
         (canManage ? '<div class="tp-actions"><button class="btn ghost" data-mgr="' + esc(team.ownerId) + '" data-on="' + (isMgrId(team.ownerId) ? '0' : '1') + '" type="button">' + (isMgrId(team.ownerId) ? 'Remove manager' : 'Make manager') + '</button></div>' : '') + '</div>'
       : '<div class="field-hint">This team has no owner right now &mdash; staff and its managers run it.</div>';
 
+    var leaveHtml = '';
+    if(d.isOwner){
+      leaveHtml = '<h4 class="tp-h">Leave this team</h4><p class="field-hint" style="margin-bottom:10px">Steps you down as owner &mdash; the team, its roster, logo and event history all stay exactly as they are. Staff can still manage it, and anyone can apply to take over ownership afterwards, same as a fresh application.</p><button class="btn ghost" id="rtLeaveOwnerBtn" type="button">Leave team (relinquish ownership)</button>';
+    } else if(d.isMember || d.isManager){
+      leaveHtml = '<h4 class="tp-h">Leave this team</h4><button class="btn ghost" id="rtLeaveBtn" type="button">Leave this team</button>';
+    }
+
+    /* ROSTER page */
     var html = tierNote();
+    if(!canManage && d.isManager){
+      html += '<div class="notice-card">You are a <strong>manager</strong> of <strong>' + esc(team.teamName) + '</strong>. You can accept or decline join requests' + (tp.tier === 'full' ? ', and run events and stints' : '') + '. The owner or staff look after everything else.</div>';
+    } else if(!canManage){
+      html += '<div class="notice-card">You\'re a member of <strong>' + esc(team.teamName) + '</strong>. Only the team owner, its managers or staff can change the team.</div>';
+    }
+    if(P.canHandleRequests){
+      html += '<div class="tp-card' + (pending.length ? ' tp-card-hot' : '') + '"><h4 class="tp-h">Pending join requests' + (pending.length ? ' <span class="tp-count">' + pending.length + '</span>' : '') + '</h4><div id="rtPendingList">' + pendingRows + '</div></div>';
+    }
+    html += '<div class="tp-card"><h4 class="tp-h">Owner</h4>' + ownerLine + '</div>' +
+      '<div class="tp-cols"><div class="tp-card"><h4 class="tp-h">PC roster <span class="tp-count">' + (team.pcRoster || []).length + '</span></h4><div id="rtPcRoster">' + pcRows + '</div></div>' +
+      '<div class="tp-card"><h4 class="tp-h">Console roster <span class="tp-count">' + (team.consoleRoster || []).length + '</span></h4><div id="rtConsoleRoster">' + coRows + '</div></div></div>';
     if(canManage){
-      html += '<div class="notice-card">Your logo shows with a glowing outline on your licence card and in the Driver Directory for every member of ' + esc(team.teamName) + ' &mdash; upload something that reads clearly small.</div>' +
-        '<h4 class="tp-h">Team details</h4>' +
+      html += '<div class="field-hint">Managers can accept or decline join requests' + (tp.tier === 'full' ? ' and run events and stints' : '') + '. Up to 6 per team. The owner, Ops and the League Owner can appoint them.</div>';
+    }
+    if(P.isOps){
+      html += '<div class="tp-card"><h4 class="tp-h">Add a driver from the licence database</h4><div class="field-hint" style="margin-bottom:8px">Staff only. The driver leaves whatever team they were on and joins this one at once.</div>' + pickDriverBox('rtStaffAdd') + '</div>';
+    }
+
+    /* SETTINGS page: only people who can change something get one */
+    var set = '';
+    if(canManage){
+      set += '<div class="notice-card">Your logo shows with a glowing outline on your licence card and in the Driver Directory for every member of ' + esc(team.teamName) + ' &mdash; upload something that reads clearly small.</div>' +
+        '<div class="tp-card"><h4 class="tp-h">Team details</h4>' +
         '<div class="field-group"><label>Team name</label><input type="text" id="rtNameInput" value="' + esc(team.teamName || '') + '"></div>' +
         '<div class="tp-uploads">' +
           '<div><label class="field-hint tp-lab">Team logo</label>' + (team.logoUrl ? '<img src="' + esc(team.logoUrl) + '" class="tp-logo-prev" alt="">' : '<div class="field-hint">None yet</div>') + '<input type="file" id="rtLogoUpload" accept="image/png,image/jpeg,image/webp"></div>' +
           '<div><label class="field-hint tp-lab">Team page background</label>' + (team.backgroundUrl ? '<img src="' + esc(team.backgroundUrl) + '" class="tp-bg-prev" alt="">' : '<div class="field-hint">None yet</div>') + '<input type="file" id="rtBgUpload" accept="image/png,image/jpeg,image/webp"></div>' +
         '</div>' +
-        '<button class="btn teal" id="rtSaveDetailsBtn" type="button">Save team details</button><span class="save-status" id="rtSaveStatus"></span>' +
-        '<hr class="tp-hr">';
-    } else if(d.isManager){
-      html += '<div class="notice-card">You are a <strong>manager</strong> of <strong>' + esc(team.teamName) + '</strong>. You can accept or decline join requests' + (tp.tier === 'full' ? ', and run events and stints' : '') + '. The owner or staff look after everything else.</div>';
-    } else {
-      html += '<div class="notice-card">You\'re a member of <strong>' + esc(team.teamName) + '</strong>. Only the team owner, its managers or staff can change the team.</div>';
-    }
-
-    if(P.canHandleRequests){
-      html += '<h4 class="tp-h">Pending join requests</h4><div id="rtPendingList">' + pendingRows + '</div><hr class="tp-hr">';
-    }
-    if(canManage || d.isManager || d.isMember || d.isOwner){
-      html += '<h4 class="tp-h">Owner</h4>' + ownerLine +
-        '<div class="tp-cols"><div><h4 class="tp-h">PC roster</h4><div id="rtPcRoster">' + pcRows + '</div></div>' +
-        '<div><h4 class="tp-h">Console roster</h4><div id="rtConsoleRoster">' + coRows + '</div></div></div>';
-    }
-    if(canManage){
-      html += '<div class="field-hint">Managers can accept or decline join requests' + (tp.tier === 'full' ? ' and run events and stints' : '') + '. Up to 6 per team. The owner, Ops and the League Owner can appoint them.</div>';
-    }
-    if(P.isOps){
-      html += '<hr class="tp-hr"><h4 class="tp-h">Add a driver from the licence database</h4><div class="field-hint" style="margin-bottom:8px">Staff only. The driver leaves whatever team they were on and joins this one at once.</div>' + pickDriverBox('rtStaffAdd');
+        '<button class="btn teal" id="rtSaveDetailsBtn" type="button">Save team details</button><span class="save-status" id="rtSaveStatus"></span></div>';
     }
     if(P.isOwnerRole){
-      html += '<hr class="tp-hr"><h4 class="tp-h">Full team hub</h4><p class="field-hint" style="margin-bottom:10px">Only the League Owner switches this on. A full team gets Events &amp; Stints, Claim Your Stints, Team Server stats, Liveries and the Audit Log.</p>' +
-        '<button class="btn ' + (tp.tier === 'full' ? 'ghost' : 'teal') + '" id="rtTierBtn" type="button">' + (tp.tier === 'full' ? 'Switch back to a standard team' : 'Switch on the full team hub') + '</button>';
+      set += '<div class="tp-card"><h4 class="tp-h">Full team hub</h4><p class="field-hint" style="margin-bottom:10px">Only the League Owner switches this on. A full team gets Stints, Server stats, Liveries and History.</p>' +
+        '<button class="btn ' + (tp.tier === 'full' ? 'ghost' : 'teal') + '" id="rtTierBtn" type="button">' + (tp.tier === 'full' ? 'Switch back to a standard team' : 'Switch on the full team hub') + '</button></div>';
     }
-    if(d.isOwner){
-      html += '<hr class="tp-hr"><h4 class="tp-h">Leave this team</h4><p class="field-hint" style="margin-bottom:10px">Steps you down as owner &mdash; the team, its roster, logo and event history all stay exactly as they are. Staff can still manage it, and anyone can apply to take over ownership afterwards, same as a fresh application.</p><button class="btn ghost" id="rtLeaveOwnerBtn" type="button">Leave team (relinquish ownership)</button>';
-    } else if(d.isMember || d.isManager){
-      html += '<hr class="tp-hr"><h4 class="tp-h">Leave this team</h4><button class="btn ghost" id="rtLeaveBtn" type="button">Leave this team</button>';
-    }
+    tp.hasSettings = !!set;
+    if(set) set += '<div class="tp-card tp-card-quiet">' + leaveHtml + '</div>';
+    else html += '<div class="tp-card tp-card-quiet">' + leaveHtml + '</div>';
     container.innerHTML = html;
+    if(q('mrtSettings')) q('mrtSettings').innerHTML = set || '<div class="empty">Nothing to change here.</div>';
+    var root = q('teamRoot');
 
     /* ---- wire */
     var act = async function(fn, okMsg){ try{ await fn(); if(okMsg) toast(okMsg); await refreshTeam(); }catch(e){ toast(errText(e), true); } };
@@ -1845,10 +2067,10 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
         status.textContent = 'Saved'; await refreshTeam();
       }catch(e){ status.textContent = 'Could not save: ' + errText(e); }
     });
-    container.querySelectorAll('[data-place]').forEach(function(b){ b.addEventListener('click', function(){ act(function(){ return apiPost('placeRaceTeamMember', { teamId: tp.teamId, driverId: b.dataset.place, platform: b.dataset.platform }); }, 'Driver placed'); }); });
-    container.querySelectorAll('[data-reject]').forEach(function(b){ b.addEventListener('click', function(){ act(function(){ return apiPost('removeRaceTeamMember', { teamId: tp.teamId, driverId: b.dataset.reject }); }, 'Request declined'); }); });
-    container.querySelectorAll('[data-remove]').forEach(function(b){ b.addEventListener('click', function(){ if(!confirm('Remove this driver from the team?')) return; act(function(){ return apiPost('removeRaceTeamMember', { teamId: tp.teamId, driverId: b.dataset.remove }); }, 'Driver removed'); }); });
-    container.querySelectorAll('[data-mgr]').forEach(function(b){ b.addEventListener('click', function(){ var on = b.dataset.on === '1'; act(function(){ return apiPost('raceTeamSetManager', { teamId: tp.teamId, driverId: b.dataset.mgr, on: on }); }, on ? 'Manager appointed' : 'Manager removed'); }); });
+    root.querySelectorAll('[data-place]').forEach(function(b){ b.addEventListener('click', function(){ act(function(){ return apiPost('placeRaceTeamMember', { teamId: tp.teamId, driverId: b.dataset.place, platform: b.dataset.platform }); }, 'Driver placed'); }); });
+    root.querySelectorAll('[data-reject]').forEach(function(b){ b.addEventListener('click', function(){ act(function(){ return apiPost('removeRaceTeamMember', { teamId: tp.teamId, driverId: b.dataset.reject }); }, 'Request declined'); }); });
+    root.querySelectorAll('[data-remove]').forEach(function(b){ b.addEventListener('click', function(){ if(!confirm('Remove this driver from the team?')) return; act(function(){ return apiPost('removeRaceTeamMember', { teamId: tp.teamId, driverId: b.dataset.remove }); }, 'Driver removed'); }); });
+    root.querySelectorAll('[data-mgr]').forEach(function(b){ b.addEventListener('click', function(){ var on = b.dataset.on === '1'; act(function(){ return apiPost('raceTeamSetManager', { teamId: tp.teamId, driverId: b.dataset.mgr, on: on }); }, on ? 'Manager appointed' : 'Manager removed'); }); });
     q('rtLeaveOwnerBtn') && q('rtLeaveOwnerBtn').addEventListener('click', async function(){
       if(!confirm('Step down as owner of this team? The team and its roster stay as they are.')) return;
       try{ await apiPost('leaveRaceTeamAsOwner', { teamId: tp.teamId }); location.reload(); }catch(e){ toast('Could not leave: ' + errText(e), true); }
@@ -2067,12 +2289,11 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
   function draftModel(event, opts){
     var count = Number(event.stintCount || 0), times = Array.isArray(event.stintTimes) ? event.stintTimes : [];
     var rows = [];
-    var spansDays = stintDayOffsets(times).some(function(o){ return o > 0; });
     for(var i = 0; i < count; i++){
       var s = (event.stints || []).filter(function(x){ return Number(x.index) === i; })[0];
       var who = s && s.driverName ? s.driverName : '';
       var ack = who ? (event.acknowledgements || {})[driverNameKey(who)] : null;
-      var tstr = String(times[i] || '').trim(), when = tstr ? stintTimeToUtcDate(event, tstr, i) : null, tz = (opts && opts.tz) || 'UTC';
+      var tstr = String(times[i] || '').trim(), when = tstr ? stintTimeToUtcDate(event, tstr) : null, tz = (opts && opts.tz) || 'UTC';
       var shown = '', zone = '';
       if(when && tz !== 'UTC'){
         try{
@@ -2081,9 +2302,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
           zone = part ? part.value : tz;
         }catch(_){ shown = ''; }
       }
-      var wkU = '', wkL = '';
-      if(spansDays && when){ try{ wkU = when.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' }) + ' '; wkL = when.toLocaleDateString('en-GB', { weekday: 'short', timeZone: tz }) + ' '; }catch(_){} }
-      rows.push({ stint: i + 1, time: wkU + tstr, ts: when ? Math.floor(when.getTime() / 1000) : 0, shown: shown, zone: zone, wkL: wkL, driver: who, status: ack ? ack.status : '' });
+      rows.push({ stint: i + 1, time: tstr, ts: when ? Math.floor(when.getTime() / 1000) : 0, shown: shown, zone: zone, driver: who, status: ack ? ack.status : '' });
     }
     var date = event.eventDateMs ? new Date(event.eventDateMs).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : '';
     var zoneName = (rows.filter(function(r){ return r.zone; })[0] || {}).zone || '';
@@ -2178,7 +2397,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
       c.fillText('STINT ' + r.stint, PAD + 14 + 56, y + ROW / 2 + 1); c.textAlign = 'left';
       c.textBaseline = 'middle'; c.fillStyle = '#c7d4dc'; c.font = '700 26px "JetBrains Mono", Consolas, monospace';
       if(r.shown){
-        c.fillText((r.wkL || '') + r.shown + ' ' + r.zone, PAD + 148, y + ROW / 2 - 9);
+        c.fillText(r.shown + ' ' + r.zone, PAD + 148, y + ROW / 2 - 9);
         c.fillStyle = '#7c92a0'; c.font = '600 15px "JetBrains Mono", Consolas, monospace'; c.fillText(r.time, PAD + 148, y + ROW / 2 + 18);
       } else c.fillText(r.time || '--:--', PAD + 148, y + ROW / 2 + 1);
       var d = r.driver ? splitName(r.driver) : null, nx = PAD + 340;
