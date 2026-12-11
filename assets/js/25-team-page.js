@@ -92,21 +92,57 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
   // drivers can see what the livery looks like before downloading the zip.
   // Not password-gated (it's not the protected file itself), but still
   // scoped to team members via teamId, same as the zip upload above.
+  // A picked photo is read into memory and shrunk (max 2400px on the long side, JPEG) before it is sent. Phones, iPhones
+  // especially, can lose access to the original file after other requests have run ("Load failed"), and a copy in memory
+  // cannot go missing. Console screenshots and phone photos also end up far smaller.
+  function rtLoadImage(blob){
+    return new Promise((resolve, reject) => {
+      const u = URL.createObjectURL(blob), im = new Image();
+      im.onload = () => { URL.revokeObjectURL(u); resolve(im); };
+      im.onerror = () => { URL.revokeObjectURL(u); reject(new Error('decode')); };
+      im.src = u;
+    });
+  }
+  async function rtPrepareImage(file){
+    let buf;
+    try{ buf = await file.arrayBuffer(); }
+    catch(_){ throw new Error('could not read that picture from your phone. Pick it again.'); }
+    const type = /png/i.test(file.type) ? 'image/png' : 'image/jpeg';
+    const copy = new Blob([buf], { type });
+    const base = String(file.name || 'picture').replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 60) || 'picture';
+    try{
+      const img = await rtLoadImage(copy);
+      const w = img.naturalWidth, h = img.naturalHeight, MAX = 2400;
+      const scale = Math.min(1, MAX / Math.max(w, h));
+      if(scale < 1 || copy.size > 2.5*1024*1024){
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        const out = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.88));
+        if(out && out.size && out.size < copy.size) return new File([out], base + '.jpg', { type: 'image/jpeg' });
+      }
+    }catch(_){ /* could not decode it here: send the untouched copy */ }
+    return new File([copy], base + (type === 'image/png' ? '.png' : '.jpg'), { type });
+  }
   async function uploadLiveryPreviewImage(file, teamId){
     if(file.size > 5*1024*1024) throw new Error('That image is over 5MB. Please choose a smaller preview image.');
     const token = window.IFWL_AUTH?.sessionToken() || '';
-    const form = new FormData();
-    form.append('file', file);
-    form.append('kind', 'raceTeamLiveryPreview');
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
     let r;
-    try{
-      r = await fetch(`${UPLOAD_FN}?token=${encodeURIComponent(token)}&kind=raceTeamLiveryPreview&teamId=${encodeURIComponent(teamId)}`, { method:'POST', body: form, signal: controller.signal });
-    }catch(err){
-      if(err.name === 'AbortError') throw new Error('Preview image upload timed out after 30s.');
-      throw err;
-    }finally{ clearTimeout(timeout); }
+    for(let attempt = 1; ; attempt++){
+      const form = new FormData();
+      form.append('file', file);
+      form.append('kind', 'raceTeamLiveryPreview');
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 45000);
+      try{
+        r = await fetch(`${UPLOAD_FN}?token=${encodeURIComponent(token)}&kind=raceTeamLiveryPreview&teamId=${encodeURIComponent(teamId)}`, { method:'POST', body: form, signal: controller.signal });
+        break;
+      }catch(err){
+        if(err.name === 'AbortError') throw new Error('Picture upload timed out after 45s. Check your signal and try again');
+        if(attempt >= 2) throw new Error('the connection to the upload server dropped (' + (err.message || 'network error') + '). Check your signal and try again');
+        await new Promise(res => setTimeout(res, 900));
+      }finally{ clearTimeout(timeout); }
+    }
     const d = await r.json().catch(()=>({}));
     if(!r.ok) throw new Error(d?.error || 'Preview image upload failed');
     return d;
@@ -1018,7 +1054,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
   let currentLiveries = [];
   let currentSetups = [];
 
-  // One file library for both Liveries and Setups. An entry is a zip, or up to 5 pictures (JPEG/PNG), or both: PC teams upload
+  // One file library for both Liveries and Setups. An entry is a zip, or up to 6 pictures (JPEG/PNG), or both: PC teams upload
   // files, console teams cannot make livery or setup files so they photograph the screens instead.
   const LIB = {
     livery: {
@@ -1036,7 +1072,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
       track: true, carPlaceholder: 'e.g. Ferrari 296 GT3', notesPlaceholder: 'e.g. Wet, low downforce',
       intro: "Anyone on this team's roster can browse and request a setup below. It is sent straight to your Inbox on the Licence Centre. Adding a setup needs the team's upload password from your team lead.",
       fileLabel: 'Setup file (.zip, max 60MB, optional if you add pictures)',
-      picHint: 'Console teams cannot save setup files, so take a photo of each setup page (up to 5). PC teams can add a zip, pictures, or both.',
+      picHint: 'Console teams cannot save setup files, so take a photo of each setup page (up to 6). PC teams can add a zip, pictures, or both.',
       headTitle: 'Add a setup', empty: 'No setups uploaded yet.'
     }
   };
@@ -1087,7 +1123,7 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
           <div class="field-group"><label for="${id('CarInput')}">Car</label><input type="text" id="${id('CarInput')}" placeholder="${cfg.carPlaceholder}"></div>
           ${cfg.track ? `<div class="field-group"><label for="${id('TrackInput')}">Track</label><input type="text" id="${id('TrackInput')}" placeholder="e.g. Spa-Francorchamps"></div>` : ''}
           <div class="field-group"><label for="${id('FileInput')}">${cfg.fileLabel}</label><input type="file" id="${id('FileInput')}" accept=".zip,application/zip,application/x-zip-compressed,application/octet-stream" style="display:block;margin-top:6px"></div>
-          <div class="field-group"><label for="${id('PreviewInput')}">Pictures (JPEG or PNG, up to 5, max 5MB each)</label><input type="file" id="${id('PreviewInput')}" accept="image/jpeg,image/png" multiple style="display:block;margin-top:6px"><div class="field-hint">${cfg.picHint}</div></div>
+          <div class="field-group"><label for="${id('PreviewInput')}">Pictures (JPEG or PNG, up to 6)</label><input type="file" id="${id('PreviewInput')}" accept="image/jpeg,image/png" multiple style="display:block;margin-top:6px"><div class="field-hint">${cfg.picHint}</div></div>
           <div class="field-group"><label for="${id('NotesInput')}">Notes (optional)</label><input type="text" id="${id('NotesInput')}" placeholder="${cfg.notesPlaceholder}"></div>
           <div class="field-group"><label for="${id('PasswordInput')}">Upload password</label><input type="password" id="${id('PasswordInput')}" placeholder="Ask your team lead" autocomplete="off"></div>
           <button class="btn purple" id="${id('UploadBtn')}" type="button">Upload ${cfg.nounCap}</button>
@@ -1108,21 +1144,32 @@ if(window.IFWL_TEAM_PAGE) return; window.IFWL_TEAM_PAGE = true;
       if(cfg.track && !track){ alert('Enter which track this setup is for.'); return; }
       if(!zip && !pics.length){ alert('Add a .zip file or at least one picture.'); return; }
       if(zip && !/\.zip$/i.test(zip.name)){ alert('The file must be a .zip. For pictures use the Pictures box.'); return; }
-      if(pics.length > 5){ alert('You can add up to 5 pictures. Pick the 5 that matter most.'); return; }
-      const badPic = pics.find(f => !/^image\/(jpeg|png)$/i.test(f.type) || f.size > 5*1024*1024);
-      if(badPic){ alert(`"${badPic.name}" is not a JPEG or PNG under 5MB.`); return; }
+      if(pics.length > 6){ alert('You can add up to 6 pictures. Pick the 6 that matter most.'); return; }
+      const badPic = pics.find(f => !/^image\/(jpeg|png)$/i.test(f.type) || f.size > 40*1024*1024);
+      if(badPic){ alert(`"${badPic.name}" is not a JPEG or PNG under 40MB.`); return; }
       if(!password){ alert('Enter the upload password.'); return; }
       const btn = q(id('UploadBtn')); btn.disabled = true;
+      // Start reading every picture into memory NOW, before any network call: some phones lose access to a picked photo
+      // once other requests have happened, which showed up as "Load failed".
+      const readyPics = pics.map(f => rtPrepareImage(f));
       try{
+        status.textContent = pics.length ? 'Preparing pictures…' : 'Checking the password…';
+        const prepared = [];
+        for(let i = 0; i < readyPics.length; i++){
+          try{ prepared.push(await readyPics[i]); }
+          catch(prepErr){ throw new Error(`Picture ${i+1} (${pics[i].name}): ${prepErr.message}`); }
+        }
+        const tooBig = prepared.find(f => f.size > 5*1024*1024);
+        if(tooBig) throw new Error(`"${tooBig.name}" is still over 5MB after shrinking. Pick a smaller picture.`);
         status.textContent = 'Checking the password…';
         await rtUploadCheck(currentTeamId, password);
         let uploaded = null;
         if(zip){ status.textContent = 'Uploading the file…'; uploaded = await uploadLiveryZip(zip, currentTeamId, password); }
         const images = [];
-        for(let i = 0; i < pics.length; i++){
-          status.textContent = `Uploading picture ${i+1} of ${pics.length}…`;
+        for(let i = 0; i < prepared.length; i++){
+          status.textContent = `Uploading picture ${i+1} of ${prepared.length}…`;
           let up;
-          try{ up = await uploadLiveryPreviewImage(pics[i], currentTeamId); }
+          try{ up = await uploadLiveryPreviewImage(prepared[i], currentTeamId); }
           catch(picErr){ throw new Error(`Picture ${i+1} (${pics[i].name}) failed: ${picErr.message}. Nothing was saved.`); }
           images.push({ url: up.url || '', path: up.path || '' });
         }
