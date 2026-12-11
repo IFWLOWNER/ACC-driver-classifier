@@ -139,10 +139,18 @@
   /* ---------- Olly ---------- */
   function ollyBody(d,name){
     var O=d.olly,S=O.stock,U=O.used,h='';
-    var say=O.intro
+    var inc=O.incidents||[];
+    var weekly=O.weeklyDue!==false||!inc.length;
+    var say=inc.length
+      ? greeting()+', '+esc(name)+'. Race control. Something happened to your stock. I can\'t say who.'
+      : O.intro
       ? 'Olly, race control. I\'ve been round paddocks longer than most of you have been driving. When something on your car is worn, running out, or there is a bargain going, I\'ll tell you here. If everything is fine you won\'t see me. This week:'
       : greeting()+', '+esc(name)+'. Race control. Have a look at this.';
     h+='<p class="cb-say">'+say+'</p>';
+    if(inc.length){
+      h+='<h4>Incident report</h4><ul class="cb-warn">'+inc.map(function(i){return '<li>'+esc(i.detail)+(i.culprit?' Word in the paddock is that it was <b>'+esc(i.culprit)+'</b>.':'')+'</li>';}).join('')+'</ul>';
+    }
+    if(!weekly) return h;
     if(O.replace.length){
       h+='<h4>Needs replacing</h4><ul class="cb-warn">'+O.replace.map(function(r){
         var l=LABEL[r.partType]||r.partType;
@@ -199,11 +207,11 @@
     var P=PEOPLE[who],name=firstName(d.driverName||(window.IFWL_META&&(window.IFWL_META.nick||window.IFWL_META.globalName||window.IFWL_META.username)));
     var pose='talk',body;
     if(who==='rebekah'){body=rebekahBody(d,name);if(d.rebekah.races===0)pose='arms';else if(d.rebekah.market.deals.length)pose='point';}
-    else{body=ollyBody(d,name);pose=d.olly.replace.length?'point':'talk';}
+    else{body=ollyBody(d,name);pose=(d.olly.replace.length||(d.olly.incidents&&d.olly.incidents.length))?'point':'talk';}
     var old=document.getElementById('cbModal');if(old)old.remove();
     var m=document.createElement('div');m.id='cbModal';m.className='cb-'+who;m.setAttribute('role','dialog');m.setAttribute('aria-modal','true');m.setAttribute('aria-labelledby','cbName');
     m.innerHTML='<div class="cb-card"><div class="cb-head"><img class="cb-pic" src="'+IMG+P.poses[pose]+'" alt="" width="128" height="128"><div class="cb-who"><h3 class="cb-name" id="cbName">'+P.name+'</h3><div class="cb-role">'+P.role+'</div></div><button type="button" class="cb-x" aria-label="Close">×</button></div>'+
-      '<div class="cb-body">'+body+'<div class="cb-btns">'+(who==='rebekah'||(d.olly&&d.olly.deals.length)?'<button type="button" class="cb-btn" data-cb="market">Open the Marketplace</button>':'')+'<button type="button" class="cb-btn pri" data-cb="ok">'+(who==='rebekah'?'Thanks, Rebekah':'Understood')+'</button></div></div></div>';
+      '<div class="cb-body">'+body+'<div class="cb-btns">'+(who==='rebekah'||(d.olly&&d.olly.deals.length&&d.olly.weeklyDue!==false)?'<button type="button" class="cb-btn" data-cb="market">Open the Marketplace</button>':'')+'<button type="button" class="cb-btn pri" data-cb="ok">'+(who==='rebekah'?'Thanks, Rebekah':'Understood')+'</button></div></div></div>';
     document.body.appendChild(m);
     lastFocus=document.activeElement;
     document.body.dataset.cbOv=document.body.style.overflow||'';document.body.style.overflow='hidden';
@@ -232,7 +240,7 @@
   async function stamp(who,wk){
     try{
       await api('careerBriefSeen=1',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({who:who,weekKey:wk})});
-      markLocal(who,wk);
+      if(who!=='olly-incidents')markLocal(who,wk);
     }catch(e){}
   }
 
@@ -241,13 +249,15 @@
     if(!token())return;
     started=true;
     var wk=weekKey(),ls=localSeen();
-    if(ls.rebekah===wk&&ls.olly===wk)return;
+    var chk=Number(read('ifwl_brief_chk_'+uid())||0);
+    if(chk&&Date.now()-chk<30*60*1000)return;
     // Career master switch: the page loads it a moment after login.
     for(var i=0;i<16&&typeof window.IFWL_CAREER_SYSTEM_OPEN==='undefined'&&document.getElementById('seasonProgressionPanel');i++) await new Promise(function(r){setTimeout(r,500)});
     if(window.IFWL_CAREER_SYSTEM_OPEN===false)return;
     var d;
     try{d=await api('careerWeeklyBrief=1');}catch(e){started=false;return;}
     if(!d||!d.ok)return;
+    store('ifwl_brief_chk_'+uid(),String(Date.now()));
     var wkS=d.weekKey||wk;
     if(!d.rebekah.due) markLocal('rebekah',wkS);
     var queue=[];
@@ -260,7 +270,10 @@
         shownThisPage[who]=true;
         close.next=queue.length?next:null;
         show(who,d);
-        stamp(who,wkS);
+        if(who==='olly'){
+          if(d.olly.incidents&&d.olly.incidents.length)stamp('olly-incidents',wkS);
+          if(d.olly.weeklyDue!==false)stamp('olly',wkS);
+        } else stamp(who,wkS);
       })();
     },180000);
   }
@@ -284,8 +297,12 @@
     tabs.parentNode.insertBefore(d,tabs);
   }
 
+  function loadPaddock(){
+    if(!document.getElementById('careerTabs')||document.getElementById('ppScript'))return;
+    var sc=document.createElement('script');sc.id='ppScript';sc.src='assets/js/36-paddock-politics.js?v=d7c3e45c';sc.async=true;document.head.appendChild(sc);
+  }
   function boot(){
-    addReplay();
+    addReplay();loadPaddock();
     if(window.IFWL_META||token())setTimeout(run,1200);
   }
   window.addEventListener('ifwl-auth-changed',function(e){if(e&&e.detail&&e.detail.meta){setTimeout(run,1200);}});
