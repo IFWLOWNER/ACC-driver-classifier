@@ -103,13 +103,36 @@
     return list.map(function(d){return '<div class="cb-deal"><span>'+esc(dealText(d))+'</span><b>'+d.discountPct+'% under shop</b></div>';}).join('');
   }
 
+  /* ---------- weekly challenge (inside Rebekah's pop-up) ---------- */
+  var TIERS={1:{n:'Easy',c:'#2fc9b3'},2:{n:'Medium',c:'#f2b84b'},3:{n:'Hard',c:'#ff6b5e'}};
+  function chNum(c,v){if(c.money)return money(v);return (c.dec?(Math.round(v*10)/10).toFixed(1).replace(/\.0$/,''):String(Math.round(v)))+(c.unit?' '+c.unit:'');}
+  function challengeHtml(d){
+    var C=d.challenge;if(!C||!C.enabled||!C.current)return '';
+    var c=C.current,L=C.last,h='<div id="cbChal">';
+    if(L){
+      if(L.done&&!L.paid) h+='<h4>Last week\'s challenge</h4><div class="cb-deal"><span><b>'+esc(L.title)+'</b>: finished. Collect it before Sunday night.</span><button type="button" class="cb-btn pri" style="flex:0 0 auto;min-height:40px" data-cb="claim" data-which="last">Collect '+money(L.reward)+'</button></div>';
+      else if(L.done) h+='<h4>Last week\'s challenge</h4><p class="cb-note">'+esc(L.title)+': done and collected.</p>';
+      else h+='<h4>Last week\'s challenge</h4><p class="cb-note">'+esc(L.title)+': you got to '+esc(chNum(L,L.progress))+' of '+esc(chNum(L,L.target))+'. Missed it. New one below.</p>';
+    }
+    h+='<h4>Your challenge this week</h4>'+
+      '<div class="cb-tile" style="margin-bottom:6px"><span style="color:'+TIERS[c.tier].c+'">'+TIERS[c.tier].n+' &middot; '+money(c.reward)+' reward</span><strong style="font-size:18px">'+esc(c.title)+'</strong>'+
+      '<div style="font-size:14px;color:#cfd9e3;margin:4px 0 8px">'+esc(c.text)+'</div>'+
+      '<div style="height:10px;border-radius:99px;background:#12171e;border:1px solid #232d38;overflow:hidden"><i style="display:block;height:100%;width:'+c.pct+'%;background:'+TIERS[c.tier].c+'"></i></div>'+
+      '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a9bab;margin-top:6px"><span>'+esc(chNum(c,c.progress))+' of '+esc(chNum(c,c.target))+'</span><span>'+(c.paid?'Collected':c.done?'Complete':'Ends Sunday night')+'</span></div></div>';
+    if(c.done&&!c.paid) h+='<div class="cb-btns" style="position:static;margin:8px 0 0;padding:0;background:none"><button type="button" class="cb-btn pri" data-cb="claim" data-which="current">Collect '+money(c.reward)+'</button></div>';
+    if(C.streak&&C.streak.count>0) h+='<p class="cb-note">Streak: '+C.streak.count+' week'+(C.streak.count===1?'':'s')+' in a row.</p>';
+    h+='<p class="cb-note cb-chmsg"></p></div>';
+    return h;
+  }
+
   /* ---------- Rebekah ---------- */
   function rebekahBody(d,name){
     var R=d.rebekah,intro=R.intro,h='';
     var say=intro
       ? 'Hi '+esc(name)+'. I\'m Rebekah, driver engagement here at IFWL. Every week, the first time you sign in, I\'ll give you a quick look at the last 7 days: what you earned racing, what it cost you, where your balance is, and the best deals in the market. Takes a minute. Here\'s your week.'
       : greeting()+', '+esc(name)+'. Here\'s your last 7 days.';
-    h+='<p class="cb-say">'+say+'</p>';
+    h+='<p class="cb-say">'+say+(d.challenge&&d.challenge.enabled&&d.challenge.current?(intro?' I also set you a weekly challenge. Finish it for credits.':' I\'ve got your weekly challenge too.'):'')+'</p>';
+    h+=challengeHtml(d);
     h+='<div class="cb-tiles"><div class="cb-tile"><span>Balance</span><strong class="'+(R.balance<0?'neg':'')+'">'+money(R.balance)+'</strong></div>'+
        '<div class="cb-tile"><span>Net, last 7 days</span><strong class="'+(R.weekNet<0?'neg':'pos')+'">'+signed(R.weekNet)+'</strong></div></div>';
     if(R.races>0){
@@ -218,6 +241,17 @@
     m.querySelector('.cb-x').addEventListener('click',close);
     m.querySelector('[data-cb="ok"]').addEventListener('click',close);
     var mk=m.querySelector('[data-cb="market"]');if(mk)mk.addEventListener('click',function(){close.next=null;close();openMarket();});
+    m.addEventListener('click',async function(e){
+      var b=e.target.closest('[data-cb="claim"]');if(!b||b.disabled)return;
+      b.disabled=true;var msg=m.querySelector('.cb-chmsg');
+      try{
+        var r=await api('careerChallengeClaim=1',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({which:b.dataset.which})});
+        var C=d.challenge,t=b.dataset.which==='last'?C.last:C.current;if(t){t.paid=true;t.paidAmount=r.total;}
+        var box=m.querySelector('#cbChal');if(box){var tmp=document.createElement('div');tmp.innerHTML=challengeHtml(d);box.replaceWith(tmp.firstChild);}
+        var mm=m.querySelector('.cb-chmsg');if(mm){mm.className='cb-note cb-chmsg pos';mm.textContent=(r.already?'Already collected.':'Collected '+money(r.total)+(r.bonus?' (including '+money(r.bonus)+' streak bonus)':'')+'. It is in your balance.');}
+        try{if(window.ifwlCareerHome)window.ifwlCareerHome.refresh();}catch(x){}
+      }catch(err){b.disabled=false;if(msg){msg.className='cb-note cb-chmsg neg';msg.textContent=err.message||'Could not collect that right now.';}}
+    });
     document.addEventListener('keydown',onKey,true);
     openNow=true;
     var card=m.querySelector('.cb-card');card.setAttribute('tabindex','-1');card.style.outline='none';card.scrollTop=0;try{card.focus({preventScroll:true})}catch(e){card.focus()}
@@ -301,8 +335,12 @@
     if(!document.getElementById('careerTabs')||document.getElementById('ppScript'))return;
     var sc=document.createElement('script');sc.id='ppScript';sc.src='assets/js/36-paddock-politics.js?v=d7c3e45c';sc.async=true;document.head.appendChild(sc);
   }
+  function loadHome(){
+    if(!document.getElementById('careerTabs')||document.getElementById('chScript'))return;
+    var sc=document.createElement('script');sc.id='chScript';sc.src='assets/js/37-career-home.js?v=e579bd3b';sc.async=true;document.head.appendChild(sc);
+  }
   function boot(){
-    addReplay();loadPaddock();
+    addReplay();loadPaddock();loadHome();
     if(window.IFWL_META||token())setTimeout(run,1200);
   }
   window.addEventListener('ifwl-auth-changed',function(e){if(e&&e.detail&&e.detail.meta){setTimeout(run,1200);}});
